@@ -1,0 +1,6 @@
+{
+  "name": "Alchemist's Hearth",
+  "description": "A medieval fantasy WebXR cooking game with five whimsical ingredients, spell-based cauldron crafting, vertical VR look-around, a voice-summoned waiter, and an interactive Grimoire guide.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
