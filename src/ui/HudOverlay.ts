@@ -390,8 +390,9 @@ export class HudOverlay {
     return this.guideOpen;
   }
 
-  setMicStatus(status: MicStatus, detail?: string): void {
+  setMicStatus(status: MicStatus, detail?: string, mode?: string): void {
     this.micStatus = status;
+    this.micBtn.disabled = false;
     this.micBtn.classList.toggle('is-active', status === 'listening');
     this.micBtn.classList.toggle('is-pending', status === 'starting');
     this.micBtn.classList.toggle('is-warning', status === 'blocked' || status === 'unsupported');
@@ -400,9 +401,9 @@ export class HudOverlay {
       const labels: Record<MicStatus, string> = {
         off: 'Voice: Off',
         starting: 'Starting Mic…',
-        listening: 'Listening: "Hands"',
-        blocked: 'Mic Blocked — Retry',
-        unsupported: 'Voice N/A',
+        listening: mode === 'mic-vad' ? 'VR Mic: "Hands"' : 'Listening: "Hands"',
+        blocked: 'Tap to Allow Mic',
+        unsupported: 'Mic Unavailable',
       };
       label.textContent = labels[status];
     }
@@ -412,6 +413,7 @@ export class HudOverlay {
         ? 'Say "Hands" aloud to summon Sir Barnaby'
         : 'Click to listen for "Hands" voice command');
     document.body.dataset.mic = status;
+    document.body.dataset.micMode = mode ?? '';
   }
 
   setTransientStatus(message: string, durationMs = 4500): void {

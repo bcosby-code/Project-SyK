@@ -327,6 +327,89 @@ export function getRecipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((recipe) => recipe.id === id);
 }
 
+export const INGREDIENT_COOKTOP_HINTS: Record<IngredientId, string> = {
+  mooncap: 'Far Left · Blue Cap',
+  ember_pepper: 'Mid-Left · Red Pod',
+  starlight_berry: 'Center · Violet Berry',
+  whisper_herb: 'Mid-Right · Green Herb',
+  dragon_truffle: 'Far Right · Golden Truffle',
+  phoenix_spice: 'Back-Left · Rare Solar Jar',
+  celestial_dew: 'Back-Right · Rare Aether Vial',
+};
+
+const SPELL_DIRECTION_LABELS: Record<SpellId, string> = {
+  ignite: 'Ignis Hearth (Spread hand / Ignis)',
+  stir: 'Arcane Swirl (Point hand / Swirl)',
+  enchant: 'Rune Glaze (Glaze button)',
+};
+
+export interface OrderDirections {
+  patronLine: string;
+  dishName: string;
+  dishSubtitle: string;
+  stepsText: string;
+}
+
+/**
+ * Generates step-by-step Order Request Directions exclusively for the currently
+ * requested dish, including live completion checkmarks as the player cooks.
+ */
+export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirections {
+  const order = snapshot.currentOrder;
+  const recipe = getRecipeById(order.desiredRecipeId);
+  const dishName = recipe ? recipe.name : 'Chef Special';
+  const dishSubtitle = recipe ? recipe.description : 'Prepare a magical medieval dish.';
+  const patronLine = `${order.patronName} (${order.patronTitle})  ·  +${order.bonusCrowns} Cr Bonus`;
+
+  if (!recipe) {
+    return {
+      patronLine,
+      dishName,
+      dishSubtitle,
+      stepsText: '1. Select 2–3 ingredients\n2. Brew Dish\n3. Say "Hands!" to serve',
+    };
+  }
+
+  const dishMatchesOrder = snapshot.readyDish?.recipeId === recipe.id;
+  const lines: string[] = [];
+
+  lines.push('STEP 1 · ADD INGREDIENTS TO CAULDRON');
+  for (const ingId of recipe.required) {
+    const ing = getIngredientById(ingId);
+    const done = dishMatchesOrder || snapshot.selectedIngredients.includes(ingId);
+    const mark = done ? '[✓]' : '[ ]';
+    lines.push(`  ${mark} ${ing.name} (${INGREDIENT_COOKTOP_HINTS[ingId]})`);
+  }
+
+  if (recipe.preferredSpell) {
+    const spellDone =
+      dishMatchesOrder || snapshot.activeSpells.includes(recipe.preferredSpell);
+    const mark = spellDone ? '[✓]' : '[ ]';
+    lines.push('STEP 2 · CAST BONUS SPELL (+25 Cr)');
+    lines.push(`  ${mark} ${SPELL_DIRECTION_LABELS[recipe.preferredSpell]}`);
+  }
+
+  const brewStepNum = recipe.preferredSpell ? 3 : 2;
+  const serveStepNum = brewStepNum + 1;
+
+  lines.push(`STEP ${brewStepNum} · BREW THE ORDER`);
+  if (dishMatchesOrder) {
+    lines.push(`  [✓] ${dishName} is plated on the pass!`);
+  } else {
+    lines.push('  [ ] Press Brew Dish to plate the order');
+  }
+
+  lines.push(`STEP ${serveStepNum} · CALL WAITER`);
+  lines.push('  [ ] Say "Hands!" aloud to summon Sir Barnaby');
+
+  return {
+    patronLine,
+    dishName,
+    dishSubtitle,
+    stepsText: lines.join('\n'),
+  };
+}
+
 /**
  * Parses a speech recognition transcript to check whether the player summoned
  * the waiter by saying "Hands" (or closely related kitchen pass calls).

@@ -3,30 +3,25 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import * as xb from 'xrblocks';
 import { SoundEngine } from '../audio/soundEngine';
 import {
+  VoiceHandsListener,
+  type VoiceCommandType,
+  type VoiceEngineMode,
+  type VoiceStatus,
+} from '../audio/voiceHandsListener';
+import {
   ALL_INGREDIENTS,
   CookingEngine,
+  buildOrderDirections,
   clampPitchAngle,
   getIngredientById,
-  getRecipeById,
-  parseVoiceCommand,
   type IngredientId,
   type SpellId,
 } from '../game/cookingEngine';
-import { HudOverlay, type MicStatus } from '../ui/HudOverlay';
+import { HudOverlay } from '../ui/HudOverlay';
 import { WhimsicalIngredientActor, buildPlatedDishMesh } from './IngredientBuilder';
 import { MagicParticles } from './MagicParticles';
 import { buildMedievalKitchen, type KitchenHandles } from './MedievalKitchen';
 import { WaiterCharacter } from './WaiterCharacter';
-
-type SpeechRecognitionCtor = new () => SpeechRecognition;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
-}
 
 const COOKTOP_Y = 0.92;
 const INGREDIENT_POSITIONS: Record<IngredientId, THREE.Vector3> = {
@@ -72,10 +67,16 @@ export class CookingGameScene extends xb.Script {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
   // World-Space Spatial UI (XR Blocks UICard / UIButton / UIScrollView)
-  private craftCard!: xb.UICard;
-  private craftOrderText!: xb.UIText;
-  private craftCauldronText!: xb.UIText;
-  private craftStatusText!: xb.UIText;
+  // Left-flank enlarged Order Request Directions Card (current ordered food only)
+  private orderCard!: xb.UICard;
+  private orderDishTitleText!: xb.UIText;
+  private orderPatronText!: xb.UIText;
+  private orderDirectionsText!: xb.UIText;
+
+  // Right-flank VR Kitchen Controls & Clickable Voice Card
+  private vrControlsCard!: xb.UICard;
+  private vrStatusText!: xb.UIText;
+  private spatialVoiceBtn!: xb.UIButton;
   private spatialBrewBtn!: xb.UIButton;
   private spatialWaiterBtn!: xb.UIButton;
   private spatialGuideBtn!: xb.UIButton;
@@ -93,14 +94,8 @@ export class CookingGameScene extends xb.Script {
   private lastDragX = 0;
   private lastDragY = 0;
 
-  // Resilient Web Speech Recognition for saying "Hands!"
-  private nativeSpeech: SpeechRecognition | null = null;
-  private micDesired = false;
-  private micListening = false;
-  private micStatus: MicStatus = 'off';
-  private micRestartTimer: number | null = null;
-  private micRetryCount = 0;
-  private lastVoiceTriggerMs = 0;
+  // Dual-tier VR + Desktop Voice Command Listener ("Hands!")
+  private voiceListener!: VoiceHandsListener;
   private elapsed = 0;
   private sessionActive = false;
   private gestureCooldown = 0;
@@ -234,6 +229,12 @@ export class CookingGameScene extends xb.Script {
       onToggleMute: () => this.toggleMute(),
     });
 
+    // Initialize Dual-Tier Voice Listener (Web Speech API + Universal VR Mic Fallback)
+    this.voiceListener = new VoiceHandsListener({
+      onStatusChange: (status, detail, mode) => this.handleVoiceStatusChange(status, detail, mode),
+      onCommand: (cmd, heardText, mode) => this.handleVoiceCommand(cmd, heardText, mode),
+    });
+
     // Attach Hand Gesture listeners
     xb.core.gestureRecognition?.addEventListener('gesturestart', this.onGestureStart);
 
@@ -249,49 +250,92 @@ export class CookingGameScene extends xb.Script {
   }
 
   private buildSpatialUI(): void {
-    // 1. Left-flank Floating Spatial Alchemy Deck (World-space UICard)
-    this.craftOrderText = new xb.UIText({
-      text: 'Order: Lady Isolde\nAstral Mooncap Bisque',
+    // 1. Enlarged Left-Flank Floating Window — Order Request Directions ONLY for the current ordered food
+    this.orderDishTitleText = new xb.UIText({
+      text: 'Astral Mooncap Bisque',
       style: {
-        fontSize: 16,
-        lineHeight: 1.3,
-        color: '#f5d08a',
-        textAlign: 'center',
-        whiteSpace: 'pre-line',
+        fontSize: 30,
+        fontWeight: 'bold',
+        lineHeight: 1.2,
+        color: '#fff4d6',
+        textAlign: 'left',
       },
     });
 
-    this.craftCauldronText = new xb.UIText({
-      text: 'Cauldron: Empty (0/3)\nPotency: 100% · Warm',
+    this.orderPatronText = new xb.UIText({
+      text: 'Lady Isolde (Court Astronomer)  ·  +45 Cr Bonus',
       style: {
-        fontSize: 16,
-        lineHeight: 1.35,
-        color: '#f4ece1',
-        textAlign: 'center',
+        fontSize: 19,
+        lineHeight: 1.3,
+        color: '#f5d08a',
+        textAlign: 'left',
+      },
+    });
+
+    this.orderDirectionsText = new xb.UIText({
+      text: 'STEP 1 · ADD INGREDIENTS TO CAULDRON',
+      style: {
+        fontSize: 21,
+        lineHeight: 1.44,
+        color: '#f7eee2',
+        textAlign: 'left',
         whiteSpace: 'pre-line',
-        padding: 10,
-        backgroundColor: 'rgba(20, 14, 12, 0.72)',
-        borderRadius: 12,
         width: '100%',
       },
     });
 
-    this.craftStatusText = new xb.UIText({
-      text: 'Pinch ingredients on the stone cooktop.',
+    this.orderCard = new xb.UICard({
+      size: { width: 0.94, height: 'auto' },
+      manipulation: true,
+      edge: true,
       style: {
-        fontSize: 14,
-        lineHeight: 1.3,
-        color: '#d6c5b3',
-        textAlign: 'center',
+        flexDirection: 'column',
+        alignItems: 'flex-start',
+        gap: 12,
+        padding: 22,
+        backgroundColor: 'rgba(20, 14, 11, 0.96)',
+        borderColor: '#d9a441',
+        borderWidth: 2,
+        borderRadius: 20,
       },
+      children: [
+        new xb.UIText({
+          text: 'ORDER REQUEST DIRECTIONS',
+          style: {
+            fontSize: 17,
+            fontWeight: 'bold',
+            color: '#e6b85c',
+            textAlign: 'left',
+          },
+        }),
+        this.orderDishTitleText,
+        this.orderPatronText,
+        new xb.UIPanel({
+          style: {
+            width: '100%',
+            padding: 16,
+            borderRadius: 14,
+            backgroundColor: 'rgba(34, 24, 18, 0.9)',
+            borderColor: 'rgba(217, 164, 65, 0.45)',
+            borderWidth: 1,
+          },
+          children: [this.orderDirectionsText],
+        }),
+      ],
     });
+    this.orderCard.name = 'Order Request Directions Card';
+    this.orderCard.position.set(-1.02, 1.54, -1.1);
+    this.orderCard.rotation.y = 0.3;
+    this.add(this.orderCard);
 
+    // 2. Right-Flank VR Kitchen Controls & Clickable Voice "Hands" Card
     const darkBtnStyle = {
       flexGrow: 1,
       backgroundColor: '#3a291f',
       color: '#fae8c8',
       borderColor: '#b9893d',
       borderWidth: 1.5,
+      fontSize: 18,
       ':hover': { backgroundColor: '#543b2a' },
     };
 
@@ -301,8 +345,26 @@ export class CookingGameScene extends xb.Script {
       color: '#1a110b',
       borderColor: '#f5d388',
       borderWidth: 1.5,
+      fontSize: 18,
       ':hover': { backgroundColor: '#dfa13c' },
     };
+
+    this.spatialVoiceBtn = new xb.UIButton({
+      label: 'Enable Voice "Hands"',
+      icon: 'mic',
+      ariaLabel: 'Toggle Voice Recognition for Hands in VR',
+      style: {
+        width: '100%',
+        backgroundColor: '#3a291f',
+        color: '#fae8c8',
+        borderColor: '#e2b561',
+        borderWidth: 2,
+        fontSize: 19,
+        fontWeight: 'bold',
+        ':hover': { backgroundColor: '#543b2a' },
+      },
+      onClick: () => this.toggleVoiceListening(),
+    });
 
     this.spatialBrewBtn = new xb.UIButton({
       label: 'Brew Dish',
@@ -336,24 +398,35 @@ export class CookingGameScene extends xb.Script {
       onClick: () => this.toggleGuide(),
     });
 
-    this.craftCard = new xb.UICard({
-      size: { width: 0.62, height: 'auto' },
+    this.vrStatusText = new xb.UIText({
+      text: 'Say "Hands!" aloud or pinch Voice above.',
+      style: {
+        fontSize: 16,
+        lineHeight: 1.32,
+        color: '#e5d4be',
+        textAlign: 'center',
+      },
+    });
+
+    this.vrControlsCard = new xb.UICard({
+      size: { width: 0.68, height: 'auto' },
       manipulation: true,
       edge: true,
       style: {
         flexDirection: 'column',
         gap: 10,
         padding: 16,
-        backgroundColor: 'rgba(24, 17, 14, 0.94)',
+        backgroundColor: 'rgba(22, 16, 13, 0.95)',
+        borderColor: '#b9893d',
+        borderWidth: 1.5,
         borderRadius: 18,
       },
       children: [
         new xb.UIText({
-          text: "ALCHEMIST'S HEARTH",
-          style: { fontSize: 22, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center' },
+          text: 'KITCHEN & VOICE',
+          style: { fontSize: 19, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center' },
         }),
-        this.craftOrderText,
-        this.craftCauldronText,
+        this.spatialVoiceBtn,
         new xb.UIPanel({
           style: { width: '100%', flexDirection: 'row', gap: 8 },
           children: [
@@ -379,19 +452,19 @@ export class CookingGameScene extends xb.Script {
           children: [this.spatialBrewBtn, this.spatialWaiterBtn],
         }),
         this.spatialGuideBtn,
-        this.craftStatusText,
+        this.vrStatusText,
       ],
     });
-    this.craftCard.name = 'Alchemy Craft Card';
-    this.craftCard.position.set(-1.05, 1.56, -1.06);
-    this.craftCard.rotation.y = 0.42;
-    this.add(this.craftCard);
+    this.vrControlsCard.name = 'VR Kitchen & Voice Controls';
+    this.vrControlsCard.position.set(1.06, 1.76, -1.1);
+    this.vrControlsCard.rotation.y = -0.3;
+    this.add(this.vrControlsCard);
 
-    // 2. Expandable World-Space Grimoire Instructions Card (Opened behind clickable button!)
+    // 3. Expandable World-Space Grimoire Instructions Card (Opened behind clickable button!)
     this.guideRareText = new xb.UIText({
       text: '• Phoenix Feather Spice [LOCKED]: Brew 2 dishes OR cast Ignis + Ember Pepper.\n• Celestial Dewdrop [LOCKED]: Say "Hands!" to serve 1 dish OR reach 180 Crowns.',
       style: {
-        fontSize: 15,
+        fontSize: 17,
         lineHeight: 1.4,
         color: '#fde68a',
         whiteSpace: 'pre-line',
@@ -400,39 +473,41 @@ export class CookingGameScene extends xb.Script {
 
     const guideScroll = new xb.UIScrollView({
       ariaLabel: 'Grimoire Cooking Guide',
-      style: { flexGrow: 1, flexBasis: 0, minHeight: 220, gap: 12 },
+      style: { flexGrow: 1, flexBasis: 0, minHeight: 240, gap: 14 },
       children: [
         new xb.UIText({
-          text: 'GESTURE COOKING & "HANDS!"\nPoint, pinch, or touch any of the 5 whimsical ingredients on the stone cooktop to add 2–3 to the cauldron. Tilt your VR headset up/down to admire the chandelier & hearth. Say "Hands" aloud to summon Sir Barnaby the Waiter!',
-          style: { fontSize: 15, lineHeight: 1.38, color: '#f4ece1', whiteSpace: 'pre-line' },
+          text: 'GESTURE COOKING & "HANDS!"\nPoint, pinch, or touch any of the 5 whimsical ingredients on the stone cooktop to add 2–3 to the cauldron. Tilt your VR headset up/down to admire the chandelier & hearth. Tap Voice in VR and say "Hands!" aloud to summon Sir Barnaby!',
+          style: { fontSize: 17, lineHeight: 1.4, color: '#f4ece1', whiteSpace: 'pre-line' },
         }),
         new xb.UIText({
           text: 'MASTERING SPELL-BASED COOKING\n• Ignis Hearth (Spread hand): Raises fire to Simmer (+15%) and Dragonfire (+35%).\n• Arcane Swirl (Point hand): Stacks 3× swirl resonance (+18% each).\n• Rune Glaze: Illuminates cooktop runes (+30% potency).',
-          style: { fontSize: 15, lineHeight: 1.38, color: '#bae6fd', whiteSpace: 'pre-line' },
+          style: { fontSize: 17, lineHeight: 1.4, color: '#bae6fd', whiteSpace: 'pre-line' },
         }),
         new xb.UIText({
           text: 'UNLOCKING RARE INGREDIENTS',
-          style: { fontSize: 17, fontWeight: 'bold', color: '#f7d68d' },
+          style: { fontSize: 19, fontWeight: 'bold', color: '#f7d68d' },
         }),
         this.guideRareText,
       ],
     });
 
     this.guideCard = new xb.UICard({
-      size: { width: 0.62, height: 0.64 },
+      size: { width: 0.78, height: 0.72 },
       manipulation: true,
       edge: true,
       style: {
         flexDirection: 'column',
         gap: 12,
-        padding: 18,
-        backgroundColor: 'rgba(26, 19, 15, 0.94)',
+        padding: 20,
+        backgroundColor: 'rgba(26, 19, 15, 0.96)',
+        borderColor: '#d9a441',
+        borderWidth: 2,
         borderRadius: 18,
       },
       children: [
         new xb.UIText({
           text: "ALCHEMIST'S GRIMOIRE",
-          style: { fontSize: 22, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center' },
+          style: { fontSize: 24, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center' },
         }),
         guideScroll,
         new xb.UIButton({
@@ -444,8 +519,8 @@ export class CookingGameScene extends xb.Script {
       ],
     });
     this.guideCard.name = 'Grimoire Instructions Card';
-    this.guideCard.position.set(1.02, 1.58, -1.04);
-    this.guideCard.rotation.y = -0.4;
+    this.guideCard.position.set(0, 1.68, -0.96);
+    this.guideCard.rotation.y = 0;
     this.guideCard.visible = false;
     this.add(this.guideCard);
   }
@@ -475,8 +550,8 @@ export class CookingGameScene extends xb.Script {
       camera.rotation.set(this.currentPitch, this.currentYaw, 0);
     }
 
-    // Attempt continuous speech listening gently (gracefully skips if browser denies mic)
-    void this.startVoiceListening(true);
+    // Start listening automatically (falls back cleanly to universal VR Mic when Web Speech API is absent)
+    void this.voiceListener.start({ userInitiated: false });
     this.syncUI();
   }
 
@@ -645,248 +720,83 @@ export class CookingGameScene extends xb.Script {
 
   private showStatusBanner(message: string, durationMs = 4500): void {
     this.hud.setTransientStatus(message, durationMs);
-    if (this.craftStatusText) {
-      this.craftStatusText.text = message;
+    if (this.vrStatusText) {
+      this.vrStatusText.text = message;
     }
   }
 
-  private setMicUiState(status: MicStatus, detail?: string): void {
-    this.micStatus = status;
-    this.hud.setMicStatus(status, detail);
-  }
-
-  private clearMicRestartTimer(): void {
-    if (this.micRestartTimer !== null) {
-      window.clearTimeout(this.micRestartTimer);
-      this.micRestartTimer = null;
+  private handleVoiceStatusChange(
+    status: VoiceStatus,
+    detail: string,
+    mode?: VoiceEngineMode,
+  ): void {
+    this.hud.setMicStatus(status, detail, mode);
+    this.updateSpatialVoiceButton(status, mode);
+    if (status === 'blocked' || status === 'unsupported') {
+      this.showStatusBanner(detail, 5000);
+    } else if (status === 'listening') {
+      this.showStatusBanner(detail, 3500);
     }
   }
 
-  private detachNativeSpeech(): void {
-    const old = this.nativeSpeech;
-    this.nativeSpeech = null;
-    if (!old) return;
-    old.onstart = null;
-    old.onresult = null;
-    old.onerror = null;
-    old.onend = null;
-    try {
-      old.abort();
-    } catch {
-      try {
-        old.stop();
-      } catch {
-        // ignore
-      }
+  private updateSpatialVoiceButton(status: VoiceStatus, mode?: VoiceEngineMode): void {
+    if (!this.spatialVoiceBtn) return;
+    // Always keep the VR Voice button clickable so players in VR can toggle or retry mic permission
+    this.spatialVoiceBtn.disabled = false;
+
+    if (status === 'listening') {
+      this.spatialVoiceBtn.label = mode === 'mic-vad' ? 'VR Mic: "Hands" ON' : 'Voice: "Hands" ON';
+      this.spatialVoiceBtn.icon = 'mic';
+      this.spatialVoiceBtn.style.backgroundColor = '#255c43';
+      this.spatialVoiceBtn.style.borderColor = '#6ee7b7';
+      this.spatialVoiceBtn.style.color = '#ecfdf5';
+    } else if (status === 'starting') {
+      this.spatialVoiceBtn.label = 'Starting Mic…';
+      this.spatialVoiceBtn.icon = 'mic';
+      this.spatialVoiceBtn.style.backgroundColor = '#5c4119';
+      this.spatialVoiceBtn.style.borderColor = '#fbbf24';
+      this.spatialVoiceBtn.style.color = '#fef3c7';
+    } else if (status === 'blocked') {
+      this.spatialVoiceBtn.label = 'Tap to Allow Mic';
+      this.spatialVoiceBtn.icon = 'mic_off';
+      this.spatialVoiceBtn.style.backgroundColor = '#7a222d';
+      this.spatialVoiceBtn.style.borderColor = '#fca5a5';
+      this.spatialVoiceBtn.style.color = '#fee2e2';
+    } else {
+      this.spatialVoiceBtn.label = 'Enable Voice "Hands"';
+      this.spatialVoiceBtn.icon = 'mic';
+      this.spatialVoiceBtn.style.backgroundColor = '#3a291f';
+      this.spatialVoiceBtn.style.borderColor = '#e2b561';
+      this.spatialVoiceBtn.style.color = '#fae8c8';
     }
   }
 
   private toggleVoiceListening(): void {
-    if (this.micDesired || this.micListening) {
-      this.stopVoiceListening();
-      this.showStatusBanner('Voice listening paused. Press H or click Say "Hands!" anytime.', 3000);
+    if (this.voiceListener.isActiveOrStarting()) {
+      this.voiceListener.stop();
+      this.showStatusBanner('Voice listening paused. Tap Voice or press H anytime.', 3000);
     } else {
-      void this.startVoiceListening(false);
+      void this.voiceListener.start({ userInitiated: true });
     }
   }
 
-  private async startVoiceListening(silentIfUnavailable: boolean): Promise<void> {
-    if (this.micDesired && (this.micListening || this.micRestartTimer !== null)) return;
-
-    const SpeechApi = getSpeechRecognitionCtor();
-    if (!SpeechApi) {
-      this.micDesired = false;
-      this.micListening = false;
-      this.setMicUiState(
-        'unsupported',
-        'Voice recognition unsupported in this browser — click Say "Hands!" or press H.',
-      );
-      if (!silentIfUnavailable) {
-        this.showStatusBanner(
-          'Voice recognition is unsupported in this browser — click Say "Hands!" or press H.',
-        );
-      }
-      return;
-    }
-
-    this.micDesired = true;
-    this.micRetryCount = 0;
-    this.setMicUiState('starting', 'Connecting microphone for "Hands" command…');
-
-    // On an explicit user click, prompt for microphone permission via getUserMedia
-    // first so browsers reliably surface the permission prompt even inside iframes.
-    if (!silentIfUnavailable && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-      } catch {
-        this.micDesired = false;
-        this.micListening = false;
-        this.setMicUiState(
-          'blocked',
-          'Microphone permission denied. Allow mic access or click Say "Hands!" / press H.',
-        );
-        this.showStatusBanner(
-          'Microphone blocked — allow mic access in your browser, or press H / click Say "Hands!".',
-          5500,
-        );
-        return;
-      }
-    }
-
-    if (!this.micDesired || !this.sessionActive) return;
-    this.launchSpeechSession(SpeechApi, silentIfUnavailable);
-  }
-
-  private launchSpeechSession(SpeechApi: SpeechRecognitionCtor, silentIfUnavailable: boolean): void {
-    this.clearMicRestartTimer();
-    this.detachNativeSpeech();
-    if (!this.micDesired || !this.sessionActive) return;
-
-    try {
-      const rec = new SpeechApi();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.maxAlternatives = 3;
-      rec.lang = 'en-US';
-
-      rec.onstart = () => {
-        if (this.nativeSpeech !== rec) return;
-        this.micListening = true;
-        this.micRetryCount = 0;
-        this.setMicUiState(
-          'listening',
-          'Listening! Say "Hands" aloud to summon Sir Barnaby (or say Ignis / Swirl / Glaze).',
-        );
-        if (!silentIfUnavailable) {
-          this.showStatusBanner('Microphone active — say "Hands" aloud to summon Sir Barnaby!', 3500);
-        }
-      };
-
-      rec.onresult = (ev: SpeechRecognitionEvent) => {
-        if (this.nativeSpeech !== rec) return;
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const result = ev.results[i];
-          if (!result) continue;
-          for (let j = 0; j < result.length; j++) {
-            const transcript = result[j]?.transcript ?? '';
-            if (this.processVoiceTranscript(transcript)) {
-              break;
-            }
-          }
-        }
-      };
-
-      rec.onerror = (ev: SpeechRecognitionErrorEvent) => {
-        if (this.nativeSpeech !== rec) return;
-        const err = ev.error;
-
-        // Silence timeouts ('no-speech') and brief interruptions ('aborted') are
-        // normal while cooking — keep micDesired=true so onend auto-restarts!
-        if (err === 'no-speech' || err === 'aborted') {
-          return;
-        }
-
-        if (err === 'not-allowed' || err === 'service-not-allowed' || err === 'audio-capture') {
-          this.micDesired = false;
-          this.micListening = false;
-          this.clearMicRestartTimer();
-          this.setMicUiState(
-            'blocked',
-            'Microphone blocked or unavailable. Click to retry, or press H / click Say "Hands!".',
-          );
-          if (!silentIfUnavailable) {
-            this.showStatusBanner(
-              'Microphone blocked — allow mic permission to say "Hands", or press H.',
-              5500,
-            );
-          }
-          return;
-        }
-
-        if (err === 'network') {
-          this.micListening = false;
-          this.micRetryCount += 1;
-          if (this.micRetryCount > 3) {
-            this.micDesired = false;
-            this.clearMicRestartTimer();
-            this.setMicUiState(
-              'blocked',
-              'Speech service network error. Click to retry, or press H.',
-            );
-            if (!silentIfUnavailable) {
-              this.showStatusBanner(
-                'Voice service unreachable — click Voice to retry, or press H / click Say "Hands!".',
-                5000,
-              );
-            }
-          }
-        }
-      };
-
-      rec.onend = () => {
-        if (this.nativeSpeech !== rec) return;
-        this.micListening = false;
-        if (this.micDesired && this.sessionActive) {
-          const delayMs = this.micRetryCount > 0 ? 1200 : 250;
-          this.micRestartTimer = window.setTimeout(() => {
-            this.micRestartTimer = null;
-            this.launchSpeechSession(SpeechApi, true);
-          }, delayMs);
-        } else if (this.micStatus === 'listening' || this.micStatus === 'starting') {
-          this.setMicUiState('off', 'Click to listen for "Hands" voice command');
-        }
-      };
-
-      this.nativeSpeech = rec;
-      rec.start();
-    } catch {
-      this.micDesired = false;
-      this.micListening = false;
-      this.setMicUiState(
-        'blocked',
-        'Could not start microphone. Click to retry, or press H / click Say "Hands!".',
-      );
-      if (!silentIfUnavailable) {
-        this.showStatusBanner('Could not start voice listener — press H or click Say "Hands!".');
-      }
-    }
-  }
-
-  private stopVoiceListening(): void {
-    this.micDesired = false;
-    this.micListening = false;
-    this.clearMicRestartTimer();
-    this.detachNativeSpeech();
-    this.setMicUiState('off', 'Click to listen for "Hands" voice command');
-  }
-
-  private processVoiceTranscript(transcript: string): boolean {
-    const cmd = parseVoiceCommand(transcript);
-    if (!cmd) return false;
-
-    const now = performance.now();
-    if (now - this.lastVoiceTriggerMs < 1500) {
-      return true;
-    }
-    this.lastVoiceTriggerMs = now;
-
-    const cleanPhrase = transcript.trim();
+  private handleVoiceCommand(
+    cmd: VoiceCommandType,
+    heardPhrase: string,
+    _mode: VoiceEngineMode,
+  ): void {
     if (cmd === 'call_waiter') {
-      this.handleCallWaiter('voice', cleanPhrase);
+      this.handleCallWaiter('voice', heardPhrase);
     } else if (cmd === 'cast_ignite') {
-      this.showStatusBanner(`Heard "${cleanPhrase}" — Casting Ignis Hearth!`, 3000);
+      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Ignis Hearth!`, 3000);
       this.handleCastSpell('ignite');
     } else if (cmd === 'cast_stir') {
-      this.showStatusBanner(`Heard "${cleanPhrase}" — Casting Arcane Swirl!`, 3000);
+      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Arcane Swirl!`, 3000);
       this.handleCastSpell('stir');
     } else if (cmd === 'cast_enchant') {
-      this.showStatusBanner(`Heard "${cleanPhrase}" — Casting Rune Glaze!`, 3000);
+      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Rune Glaze!`, 3000);
       this.handleCastSpell('enchant');
     }
-    return true;
   }
 
   private speakTavernLine(text: string): void {
@@ -991,15 +901,14 @@ export class CookingGameScene extends xb.Script {
       actor.setSelected(snap.selectedIngredients.includes(id));
     }
 
-    // Update Spatial UICard text & button states
-    const orderRecipe = getRecipeById(snap.currentOrder.desiredRecipeId);
-    this.craftOrderText.text = `Order: ${snap.currentOrder.patronName}\n${orderRecipe?.name ?? 'Royal Feast'} (+${snap.currentOrder.bonusCrowns})`;
+    // Update Enlarged Left Order Request Directions Card (current ordered food only)
+    const directions = buildOrderDirections(snap);
+    this.orderDishTitleText.text = directions.dishName;
+    this.orderPatronText.text = directions.patronLine;
+    this.orderDirectionsText.text = directions.stepsText;
 
-    const ingNames = snap.selectedIngredients.length
-      ? snap.selectedIngredients.map((id) => getIngredientById(id).shortName).join(' + ')
-      : 'Empty';
-    this.craftCauldronText.text = `Cauldron: ${ingNames} (${snap.selectedIngredients.length}/3)\nPotency: ${snap.potency}% · ${snap.heatLevel.toUpperCase()}`;
-    this.craftStatusText.text = snap.lastEventMessage;
+    // Update Right VR Kitchen Controls Card
+    this.vrStatusText.text = snap.lastEventMessage;
     this.spatialBrewBtn.disabled = snap.selectedIngredients.length < 2 || Boolean(snap.readyDish);
     this.spatialWaiterBtn.disabled = waiterBusy;
 
@@ -1019,6 +928,8 @@ export class CookingGameScene extends xb.Script {
     document.body.dataset.dish = snap.readyDish ? snap.readyDish.name : '';
     document.body.dataset.waiter = this.waiter.getState();
     document.body.dataset.unlockedRare = snap.unlockedRare.join(',');
+    document.body.dataset.orderCardDish = directions.dishName;
+    document.body.dataset.orderCardSteps = directions.stepsText;
   }
 
   update(): void {
@@ -1149,7 +1060,7 @@ export class CookingGameScene extends xb.Script {
   }
 
   dispose(): void {
-    this.stopVoiceListening();
+    this.voiceListener?.dispose();
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('pointerdown', this.onPointerDownLook);
