@@ -66,11 +66,11 @@ async function start(): Promise<void> {
   options.gestures.setGestureEnabled('spread', true);
   options.hands.visualization = true;
 
-  // Voice recognition for "Hands" is managed directly in CookingGameScene with
-  // automatic no-speech recovery and alternative transcript matching.
+  // Voice recognition & speech synthesis are managed directly in CookingGameScene
+  // with safe interruption handling and automatic no-speech recovery.
   options.permissions.microphone = true;
   options.sound.speechRecognizer.enabled = false;
-  options.sound.speechSynthesizer.enabled = true;
+  options.sound.speechSynthesizer.enabled = false;
 
   options.setAppTitle("Alchemist's Hearth");
   options.setAppDescription(

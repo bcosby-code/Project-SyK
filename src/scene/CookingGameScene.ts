@@ -891,12 +891,40 @@ export class CookingGameScene extends xb.Script {
 
   private speakTavernLine(text: string): void {
     if (this.sound.isMuted()) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (window.speechSynthesis.getVoices().length === 0) return;
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      return;
+    }
     try {
-      xb.core.sound?.speechSynthesizer?.speak(text, 'en-US', 1.0, 1.05);
+      const synth = window.speechSynthesis;
+      const voices = synth.getVoices();
+      if (voices.length === 0) return;
+
+      // Cleanly replace any in-flight line so back-to-back waiter dialogue never rejects
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+      }
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      const voice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('en') && v.name.includes('Google')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+      if (voice) {
+        utterance.voice = voice;
+      }
+      utterance.lang = 'en-US';
+      utterance.pitch = 1.0;
+      utterance.rate = 1.05;
+      utterance.volume = 0.85;
+      utterance.onerror = () => {
+        // Ignore browser interruption or autoplay-policy speech errors silently
+      };
+      synth.speak(utterance);
     } catch {
-      // ignore if speech synthesis is unavailable
+      // Ignore if speech synthesis is unavailable
     }
   }
 
