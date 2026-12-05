@@ -20,6 +20,10 @@ import {
   GestureHoldStabilizer,
   type HandJointMap,
 } from '../xr/handGestureClassifier';
+import {
+  GESTURE_TUTORIAL_STEPS,
+  TutorialProgressTracker,
+} from '../xr/gestureTutorialData';
 
 test('defines exactly 5 base whimsical ingredients, 2 rare ingredients, and complete VR gesture schematic', () => {
   assert.equal(BASE_INGREDIENTS.length, 5);
@@ -369,4 +373,38 @@ test('GestureHoldStabilizer survives brief tracking dropouts and prevents accide
   assert.equal(stab.update('spread', 100).triggered, null);
   // Full release (>90ms null) clears active pose cleanly
   assert.equal(stab.update(null, 120).active, null);
+});
+
+test('every pre-game tutorial 3D reference hand pose matches its exact gesture in classifyHandPose', () => {
+  assert.equal(GESTURE_TUTORIAL_STEPS.length, 7);
+  for (const step of GESTURE_TUTORIAL_STEPS) {
+    const res = classifyHandPose(step.referencePose);
+    assert.equal(
+      res.gesture,
+      step.id,
+      `tutorial 3D reference pose for ${step.title} should classify as ${step.id}, got ${res.gesture}`,
+    );
+  }
+});
+
+test('TutorialProgressTracker steps through all 7 schematics, toggles overview, and verifies live hand matches', () => {
+  const tracker = new TutorialProgressTracker();
+  assert.equal(tracker.getSnapshot().stepIndex, 0);
+  assert.equal(tracker.getSnapshot().currentStep.id, 'pinch');
+  assert.equal(tracker.getSnapshot().viewMode, 'step');
+
+  // Wrong pose does not mark pinch completed
+  assert.equal(tracker.recordLivePose('spread').newlyCompleted, false);
+  assert.equal(tracker.getSnapshot().completedIds.length, 0);
+
+  // Matching pose marks step verified!
+  assert.equal(tracker.recordLivePose('pinch').newlyCompleted, true);
+  assert.equal(tracker.getSnapshot().liveMatched, true);
+  assert.deepEqual(tracker.getSnapshot().completedIds, ['pinch']);
+
+  // Next / Prev / Toggle Overview
+  assert.equal(tracker.next().currentStep.id, 'point');
+  assert.equal(tracker.toggleViewMode().viewMode, 'all');
+  assert.equal(tracker.prev().currentStep.id, 'pinch');
+  assert.equal(tracker.prev().stepIndex, 6);
 });

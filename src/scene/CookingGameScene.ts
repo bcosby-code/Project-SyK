@@ -20,6 +20,7 @@ import {
   type VRGestureId,
 } from '../game/cookingEngine';
 import { HudOverlay } from '../ui/HudOverlay';
+import { HandGestureTutorial } from '../xr/HandGestureTutorial';
 import { RealHandTracker, type HandTrackingStatus } from '../xr/RealHandTracker';
 import type { HandSide } from '../xr/handGestureClassifier';
 import { WhimsicalIngredientActor, buildPlatedDishMesh } from './IngredientBuilder';
@@ -90,6 +91,8 @@ export class CookingGameScene extends xb.Script {
 
   // Direct WebXR Real-Hand Registration & Calibrated Gesture Pipeline
   private realHandTracker!: RealHandTracker;
+  private gestureTutorial!: HandGestureTutorial;
+  private tutorialActive = false;
   private lastHandStatusKey = '';
   private readonly touchedIngredientLatch: Record<HandSide, IngredientId | null> = {
     left: null,
@@ -235,6 +238,13 @@ export class CookingGameScene extends xb.Script {
 
     // Build XR Blocks World-Space Spatial UI Cards
     this.buildSpatialUI();
+
+    // Build Pre-Game Hand Gesture Schematic Tutorial (shown ahead of game start; zero change to gameplay UI)
+    this.gestureTutorial = new HandGestureTutorial({
+      onStartGame: () => this.finishTutorialAndStartGame(),
+      onPoseMatched: () => this.sound.playUnlockRare(),
+    });
+    this.add(this.gestureTutorial.group);
 
     // Build Accessible 2D Medieval HUD Overlay & Grimoire Modal
     this.hud = new HudOverlay({
@@ -685,8 +695,6 @@ export class CookingGameScene extends xb.Script {
 
   private enterActiveSession(): void {
     this.sessionActive = true;
-    document.body.dataset.state = 'playing';
-    this.hud.setVisible(true);
 
     // Position the camera cleanly in front of the stone cooktop on simulator start
     const camera = xb.core.camera;
@@ -700,6 +708,30 @@ export class CookingGameScene extends xb.Script {
       camera.rotation.set(this.currentPitch, this.currentYaw, 0);
     }
 
+    // Show Hand Gesture Schematic Tutorial ahead of starting the game without altering gameplay UI
+    this.tutorialActive = true;
+    document.body.dataset.state = 'tutorial';
+    this.orderCard.visible = false;
+    this.vrControlsCard.visible = false;
+    this.guideCard.visible = false;
+    this.particles.mesh.visible = false;
+    this.hud.setVisible(false);
+    this.gestureTutorial.show();
+    this.syncUI();
+  }
+
+  private finishTutorialAndStartGame(): void {
+    if (!this.tutorialActive) return;
+    this.tutorialActive = false;
+    this.gestureTutorial.hide();
+
+    // Reveal the exact unchanged gameplay interface
+    this.orderCard.visible = true;
+    this.vrControlsCard.visible = true;
+    this.particles.mesh.visible = true;
+    this.hud.setVisible(true);
+    document.body.dataset.state = 'playing';
+
     // Start listening automatically (falls back cleanly to universal VR Mic when Web Speech API is absent)
     void this.voiceListener.start({ userInitiated: false });
     this.syncUI();
@@ -710,6 +742,7 @@ export class CookingGameScene extends xb.Script {
     side: HandSide,
     source: 'real-hand' | 'xb-heuristic',
   ): void {
+    if (this.tutorialActive) return;
     const now = performance.now();
     if (source === 'xb-heuristic') {
       // Never double-fire when RealHandTracker is handling live gestures
@@ -747,6 +780,7 @@ export class CookingGameScene extends xb.Script {
     aimOrigin: THREE.Vector3,
     aimDir: THREE.Vector3,
   ): void {
+    if (this.tutorialActive) return;
     // 1. Direct proximity pinch on any cooktop ingredient (within 15cm)
     let bestId: IngredientId | null = null;
     let bestDist = 0.15;
@@ -786,6 +820,7 @@ export class CookingGameScene extends xb.Script {
   }
 
   private handleRealHandTouch(side: HandSide, tipPos: THREE.Vector3): void {
+    if (this.tutorialActive) return;
     const latched = this.touchedIngredientLatch[side];
     if (latched) {
       // Release touch latch once fingertip moves >16cm away from latched ingredient
@@ -844,6 +879,7 @@ export class CookingGameScene extends xb.Script {
   }
 
   private handleSelectIngredient(id: IngredientId): void {
+    if (this.tutorialActive) return;
     this.hud.clearTransientStatus();
     const res = this.engine.selectIngredient(id);
     const def = getIngredientById(id);
@@ -1147,6 +1183,22 @@ export class CookingGameScene extends xb.Script {
       return;
     }
 
+    if (this.tutorialActive) {
+      if (event.code === 'ArrowRight' && !event.repeat) {
+        event.preventDefault();
+        this.gestureTutorial.nextStep();
+      } else if (event.code === 'ArrowLeft' && !event.repeat) {
+        event.preventDefault();
+        this.gestureTutorial.prevStep();
+      } else if (event.code === 'KeyV' && !event.repeat) {
+        this.gestureTutorial.toggleView();
+      } else if ((event.code === 'Enter' || event.code === 'Space') && !event.repeat) {
+        event.preventDefault();
+        this.finishTutorialAndStartGame();
+      }
+      return;
+    }
+
     this.heldKeys.add(event.code);
 
     if (event.code === 'ArrowUp' || event.code === 'ArrowDown' || event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
@@ -1351,9 +1403,15 @@ export class CookingGameScene extends xb.Script {
     }
 
     // Update Direct WebXR Real-Hand Registration, 3D Articulated Hands & Gesture Classifier
+    let handStatus: HandTrackingStatus | undefined;
     if (this.realHandTracker) {
-      const handStatus = this.realHandTracker.update(dt);
+      handStatus = this.realHandTracker.update(dt);
       this.updateHandTrackingReadout(handStatus);
+    }
+
+    // Update Pre-Game Hand Gesture Schematic Tutorial & live VR hand verification
+    if (this.tutorialActive && this.gestureTutorial) {
+      this.gestureTutorial.update(dt, handStatus);
     }
 
     // Drive WebXR frame-synchronized microphone sound tracking for "Hands"
@@ -1374,6 +1432,7 @@ export class CookingGameScene extends xb.Script {
   dispose(): void {
     this.voiceListener?.dispose();
     this.realHandTracker?.dispose();
+    this.gestureTutorial?.dispose();
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('pointerdown', this.onPointerDownLook);

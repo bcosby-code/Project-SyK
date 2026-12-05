@@ -288,11 +288,15 @@ export function classifyHandPose(joints: HandJointMap): HandPoseClassification {
   const thumbAboveKnuckles = (thumbTip.y - avgKnuckleY) / palmScale;
 
   // 1. THUMBS UP / THUMBS DOWN: check BEFORE pinch when fingers are curled so thumb-over-index
-  //    never gets misclassified as a pinch!
+  //    never gets misclassified as a pinch, and verify thumb clears knuckles vertically so a
+  //    closed fist with tucked thumb never misfires as Thumbs Up!
   const thumbClearOfPalm =
     indexMcp ? dist(thumbTip, indexMcp) / palmScale >= 0.42 : thumbExtended;
   if (curledCount >= 3 && !indexState.extended && thumbExtended && thumbClearOfPalm) {
-    if (thumbDirY >= 0.34 || (thumbAboveKnuckles >= 0.38 && thumbDirY >= 0.18)) {
+    if (
+      (thumbDirY >= 0.34 && thumbAboveKnuckles >= -0.05) ||
+      (thumbAboveKnuckles >= 0.38 && thumbDirY >= 0.18)
+    ) {
       return {
         gesture: 'thumbs-up',
         confidence: Math.min(1, 0.6 + Math.max(thumbDirY, 0.3) * 0.4),
@@ -303,7 +307,10 @@ export function classifyHandPose(joints: HandJointMap): HandPoseClassification {
         thumbDirY,
       };
     }
-    if (thumbDirY <= -0.34 || (thumbAboveKnuckles <= -0.38 && thumbDirY <= -0.18)) {
+    if (
+      (thumbDirY <= -0.34 && thumbAboveKnuckles <= 0.05) ||
+      (thumbAboveKnuckles <= -0.38 && thumbDirY <= -0.18)
+    ) {
       return {
         gesture: 'thumbs-down',
         confidence: Math.min(1, 0.6 + Math.max(Math.abs(thumbDirY), 0.3) * 0.4),
@@ -377,8 +384,11 @@ export function classifyHandPose(joints: HandJointMap): HandPoseClassification {
     };
   }
 
-  // 5. FIST: all 4 main fingers curled and thumb is tucked (not pointing up/down)
-  if (curledCount >= 4 && Math.abs(thumbDirY) < 0.34) {
+  // 5. FIST: all 4 main fingers curled and thumb is tucked (already failed Thumbs Up / Down above)
+  if (
+    curledCount >= 4 &&
+    (Math.abs(thumbDirY) < 0.48 || !thumbClearOfPalm || Math.abs(thumbAboveKnuckles) < 0.18)
+  ) {
     return {
       gesture: 'fist',
       confidence: 0.82,
