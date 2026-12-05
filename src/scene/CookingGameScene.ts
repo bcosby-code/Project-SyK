@@ -110,9 +110,12 @@ export class CookingGameScene extends xb.Script {
 
   // Dual-tier VR + Desktop Voice Command Listener ("Hands")
   private voiceListener!: VoiceHandsListener;
+  private voiceBaseLabel = 'Enable Voice "Hands"';
+  private lastVoiceBarStr = '';
   private elapsed = 0;
   private sessionActive = false;
   private gestureCooldown = 0;
+  private lastRealHandGestureMs = 0;
 
   // Bound event listeners for clean disposal
   private readonly boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
@@ -130,7 +133,7 @@ export class CookingGameScene extends xb.Script {
     const name = event.detail?.name as VRGestureId | undefined;
     if (!name || name === 'pinch') return;
     const side: HandSide = event.detail?.hand === 'left' ? 'left' : 'right';
-    this.triggerHandGesture(name, side);
+    this.triggerHandGesture(name, side, 'xb-heuristic');
   };
 
   init(): void {
@@ -223,7 +226,7 @@ export class CookingGameScene extends xb.Script {
 
     // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands
     this.realHandTracker = new RealHandTracker({
-      onGestureTriggered: (side, gesture) => this.triggerHandGesture(gesture, side),
+      onGestureTriggered: (side, gesture) => this.triggerHandGesture(gesture, side, 'real-hand'),
       onPinchAction: (side, pinchPoint, aimOrigin, aimDir) =>
         this.handleRealHandPinch(side, pinchPoint, aimOrigin, aimDir),
       onIndexTouch: (side, tipPos) => this.handleRealHandTouch(side, tipPos),
@@ -251,6 +254,7 @@ export class CookingGameScene extends xb.Script {
     this.voiceListener = new VoiceHandsListener({
       onStatusChange: (status, detail, mode) => this.handleVoiceStatusChange(status, detail, mode),
       onCommand: (cmd, heardText, mode) => this.handleVoiceCommand(cmd, heardText, mode),
+      onAudioLevel: (level) => this.handleVoiceAudioLevel(level),
     });
 
     // Attach Hand Gesture listeners
@@ -701,31 +705,38 @@ export class CookingGameScene extends xb.Script {
     this.syncUI();
   }
 
-  private triggerHandGesture(gesture: VRGestureId, side: HandSide): void {
-    if (this.gestureCooldown > 0) return;
+  private triggerHandGesture(
+    gesture: VRGestureId,
+    side: HandSide,
+    source: 'real-hand' | 'xb-heuristic',
+  ): void {
+    const now = performance.now();
+    if (source === 'xb-heuristic') {
+      // Never double-fire when RealHandTracker is handling live gestures
+      if (this.gestureCooldown > 0 || now - this.lastRealHandGestureMs < 750) return;
+      this.gestureCooldown = 0.85;
+    } else {
+      // RealHandTracker's per-hand GestureHoldStabilizer already debounces each hand independently!
+      this.lastRealHandGestureMs = now;
+    }
+
     const handTag = side === 'left' ? 'Left Hand' : 'Right Hand';
     if (gesture === 'spread') {
-      this.gestureCooldown = 0.85;
       this.showStatusBanner(`${handTag}: SPREAD — Casting Ignis Fire!`, 2400);
       this.handleCastSpell('ignite');
     } else if (gesture === 'point') {
-      this.gestureCooldown = 0.85;
       this.showStatusBanner(`${handTag}: POINT — Casting Arcane Swirl!`, 2400);
       this.handleCastSpell('stir');
     } else if (gesture === 'open-palm') {
-      this.gestureCooldown = 0.85;
       this.showStatusBanner(`${handTag}: FLAT PALM — Casting Rune Glaze!`, 2400);
       this.handleCastSpell('enchant');
     } else if (gesture === 'thumbs-up') {
-      this.gestureCooldown = 1.05;
       this.showStatusBanner(`${handTag}: THUMBS UP — Brewing Dish!`, 2400);
       this.handleBrew();
     } else if (gesture === 'thumbs-down') {
-      this.gestureCooldown = 1.05;
       this.showStatusBanner(`${handTag}: THUMBS DOWN — Cauldron Cleared!`, 2400);
       this.handleClearCauldron();
     } else if (gesture === 'fist') {
-      this.gestureCooldown = 1.15;
       this.handleCallWaiter('gesture');
     }
   }
@@ -897,6 +908,7 @@ export class CookingGameScene extends xb.Script {
       return;
     }
     this.sound.playWaiterBell();
+    this.voiceListener?.suppressAcousticFor(1800);
     this.waiter.summon();
     this.particles.emitBurst(this.kitchen.servingPassPos, 0xffd166, 12, 0.35);
 
@@ -1027,32 +1039,47 @@ export class CookingGameScene extends xb.Script {
     if (!this.spatialVoiceBtn) return;
     // Always keep the VR Voice button clickable so players in VR can toggle or retry mic permission
     this.spatialVoiceBtn.disabled = false;
+    this.lastVoiceBarStr = '';
 
     if (status === 'listening') {
-      this.spatialVoiceBtn.label = mode === 'mic-vad' ? 'VR Mic: "Hands" ON' : 'Voice: "Hands" ON';
+      this.voiceBaseLabel = mode === 'mic-vad' ? 'VR Mic: "Hands" ON' : 'Voice: "Hands" ON';
+      this.spatialVoiceBtn.label = this.voiceBaseLabel;
       this.spatialVoiceBtn.icon = 'mic';
       this.spatialVoiceBtn.style.backgroundColor = '#255c43';
       this.spatialVoiceBtn.style.borderColor = '#6ee7b7';
       this.spatialVoiceBtn.style.color = '#ecfdf5';
     } else if (status === 'starting') {
-      this.spatialVoiceBtn.label = 'Starting Mic…';
+      this.voiceBaseLabel = 'Starting Mic...';
+      this.spatialVoiceBtn.label = this.voiceBaseLabel;
       this.spatialVoiceBtn.icon = 'mic';
       this.spatialVoiceBtn.style.backgroundColor = '#5c4119';
       this.spatialVoiceBtn.style.borderColor = '#fbbf24';
       this.spatialVoiceBtn.style.color = '#fef3c7';
     } else if (status === 'blocked') {
-      this.spatialVoiceBtn.label = 'Tap to Allow Mic';
+      this.voiceBaseLabel = 'Allow Mic ("Hands")';
+      this.spatialVoiceBtn.label = this.voiceBaseLabel;
       this.spatialVoiceBtn.icon = 'mic_off';
       this.spatialVoiceBtn.style.backgroundColor = '#7a222d';
       this.spatialVoiceBtn.style.borderColor = '#fca5a5';
       this.spatialVoiceBtn.style.color = '#fee2e2';
     } else {
-      this.spatialVoiceBtn.label = 'Enable Voice "Hands"';
+      this.voiceBaseLabel = 'Enable Voice "Hands"';
+      this.spatialVoiceBtn.label = this.voiceBaseLabel;
       this.spatialVoiceBtn.icon = 'mic';
       this.spatialVoiceBtn.style.backgroundColor = '#3a291f';
       this.spatialVoiceBtn.style.borderColor = '#e2b561';
       this.spatialVoiceBtn.style.color = '#fae8c8';
     }
+  }
+
+  private handleVoiceAudioLevel(level: number): void {
+    if (!this.spatialVoiceBtn || this.voiceListener.getStatus() !== 'listening') return;
+    const bars = Math.min(4, Math.floor(level * 5));
+    const meter = bars > 0 ? `  [${'|'.repeat(bars)}${'.'.repeat(4 - bars)}]` : '';
+    if (meter === this.lastVoiceBarStr) return;
+    this.lastVoiceBarStr = meter;
+    this.spatialVoiceBtn.label = `${this.voiceBaseLabel}${meter}`;
+    document.body.dataset.micLevel = level.toFixed(2);
   }
 
   private toggleVoiceListening(): void {
@@ -1107,6 +1134,7 @@ export class CookingGameScene extends xb.Script {
       utterance.onerror = () => {
         // Ignore browser interruption or autoplay-policy speech errors silently
       };
+      this.voiceListener?.suppressAcousticFor(2600);
       synth.speak(utterance);
     } catch {
       // Ignore if speech synthesis is unavailable
@@ -1327,6 +1355,9 @@ export class CookingGameScene extends xb.Script {
       const handStatus = this.realHandTracker.update(dt);
       this.updateHandTrackingReadout(handStatus);
     }
+
+    // Drive WebXR frame-synchronized microphone sound tracking for "Hands"
+    this.voiceListener?.tick();
 
     // Update Sir Barnaby the Waiter
     this.waiter.update(dt);

@@ -101,10 +101,10 @@ export class RealHandTracker {
     this.group.name = 'RealHandTrackerRig';
     this.group.xb = { pointerEvents: 'none' };
 
-    this.sharedJointGeo = this.track(new THREE.SphereGeometry(0.0095, 10, 8));
-    this.sharedTipGeo = this.track(new THREE.SphereGeometry(0.013, 12, 10));
-    this.sharedBoneGeo = this.track(new THREE.CylinderGeometry(0.0055, 0.0065, 1, 8));
-    this.sharedRingGeo = this.track(new THREE.TorusGeometry(0.036, 0.004, 8, 24));
+    this.sharedJointGeo = this.track(new THREE.SphereGeometry(0.0065, 10, 8));
+    this.sharedTipGeo = this.track(new THREE.SphereGeometry(0.009, 12, 10));
+    this.sharedBoneGeo = this.track(new THREE.CylinderGeometry(0.0036, 0.0044, 1, 8));
+    this.sharedRingGeo = this.track(new THREE.TorusGeometry(0.025, 0.003, 8, 24));
 
     this.rigs = {
       left: this.createHandRig('left'),
@@ -296,6 +296,17 @@ export class RealHandTracker {
             validJoints += 1;
           }
 
+          if (validJoints < 6 && typeof xrHand.entries === 'function') {
+            for (const [jointName, xrJointSpace] of xrHand.entries()) {
+              if (!xrJointSpace) continue;
+              const pose = frame.getJointPose(xrJointSpace, refSpace);
+              if (!pose) continue;
+              const p = pose.transform.position;
+              joints[String(jointName)] = { x: p.x, y: p.y, z: p.z };
+              validJoints += 1;
+            }
+          }
+
           if (validJoints >= 6) {
             const side: HandSide =
               inputSource.handedness === 'left'
@@ -322,27 +333,28 @@ export class RealHandTracker {
     } | undefined;
 
     if ((!left || !right) && input) {
-      // First repair any disconnected hand aliases on controllerHands[0..3]
+      const isXR = Boolean(xr?.isPresenting);
+      // First check controllerHands[0..3] and repair any missing aliases
       const controllerHands = input.controllerHands ?? [];
       const controllers = input.controllers ?? [];
       for (let i = 0; i < controllerHands.length; i++) {
         const cHand = controllerHands[i];
-        if (!cHand?.visible || !cHand.joints) continue;
+        if (!cHand?.joints || (!isXR && !cHand.visible)) continue;
         const handedness = controllers[i]?.inputSource?.handedness;
         const side: HandSide =
           handedness === 'left' ? 'left' : handedness === 'right' ? 'right' : i % 2 === 0 ? 'left' : 'right';
         if (side === 'left' && !left) {
-          const parsed = this.extractJointsFromThreeHand(cHand);
+          const parsed = this.extractJointsFromThreeHand(cHand, isXR);
           if (parsed) {
             left = parsed;
-            if (source === 'none') source = xr?.isPresenting ? 'webxr' : 'simulator';
+            if (source === 'none') source = isXR ? 'webxr' : 'simulator';
             if (input.hands?.[0] !== cHand) input.setHandAlias?.(0, cHand);
           }
         } else if (side === 'right' && !right) {
-          const parsed = this.extractJointsFromThreeHand(cHand);
+          const parsed = this.extractJointsFromThreeHand(cHand, isXR);
           if (parsed) {
             right = parsed;
-            if (source === 'none') source = xr?.isPresenting ? 'webxr' : 'simulator';
+            if (source === 'none') source = isXR ? 'webxr' : 'simulator';
             if (input.hands?.[1] !== cHand) input.setHandAlias?.(1, cHand);
           }
         }
@@ -350,18 +362,18 @@ export class RealHandTracker {
 
       // Check standard input.hands[0] (left) and input.hands[1] (right)
       const hands = input.hands ?? [];
-      if (!left && hands[0]?.visible) {
-        const parsed = this.extractJointsFromThreeHand(hands[0]);
+      if (!left && hands[0]?.joints && (isXR || hands[0].visible)) {
+        const parsed = this.extractJointsFromThreeHand(hands[0], isXR);
         if (parsed) {
           left = parsed;
-          if (source === 'none') source = xr?.isPresenting ? 'webxr' : 'simulator';
+          if (source === 'none') source = isXR ? 'webxr' : 'simulator';
         }
       }
-      if (!right && hands[1]?.visible) {
-        const parsed = this.extractJointsFromThreeHand(hands[1]);
+      if (!right && hands[1]?.joints && (isXR || hands[1].visible)) {
+        const parsed = this.extractJointsFromThreeHand(hands[1], isXR);
         if (parsed) {
           right = parsed;
-          if (source === 'none') source = xr?.isPresenting ? 'webxr' : 'simulator';
+          if (source === 'none') source = isXR ? 'webxr' : 'simulator';
         }
       }
     }
@@ -369,12 +381,15 @@ export class RealHandTracker {
     return { left, right, source };
   }
 
-  private extractJointsFromThreeHand(hand: {
-    visible?: boolean;
-    joints?: Record<string, THREE.Object3D>;
-    updateMatrixWorld?: (force?: boolean) => void;
-  }): HandJointMap | null {
-    if (!hand.visible || !hand.joints) return null;
+  private extractJointsFromThreeHand(
+    hand: {
+      visible?: boolean;
+      joints?: Record<string, THREE.Object3D>;
+      updateMatrixWorld?: (force?: boolean) => void;
+    },
+    allowHiddenHand: boolean,
+  ): HandJointMap | null {
+    if (!hand.joints || (!allowHiddenHand && !hand.visible)) return null;
     // CRITICAL: Force matrixWorld refresh BEFORE reading positions so joints are never stale/identity!
     hand.updateMatrixWorld?.(true);
 
@@ -382,7 +397,7 @@ export class RealHandTracker {
     let count = 0;
     for (const jointName of WEBXR_HAND_JOINTS) {
       const jointObj = hand.joints[jointName];
-      if (!jointObj) continue;
+      if (!jointObj || jointObj.visible === false) continue;
       jointObj.getWorldPosition(_worldPos);
       // Skip uninitialized origin joints if all zeros
       if (

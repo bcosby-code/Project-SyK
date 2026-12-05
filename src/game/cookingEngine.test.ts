@@ -11,7 +11,10 @@ import {
   MIN_PITCH_RAD,
   MAX_PITCH_RAD,
 } from './cookingEngine';
-import { AcousticHandsDetector } from '../audio/voiceHandsListener';
+import {
+  AcousticHandsDetector,
+  computeVocalBandRatio,
+} from '../audio/voiceHandsListener';
 import {
   classifyHandPose,
   GestureHoldStabilizer,
@@ -139,43 +142,66 @@ test('buildOrderDirections shows streamlined gesture-based directions only for c
   assert.ok(!nextOrder.stepsText.includes('Mooncap'));
 });
 
-test('AcousticHandsDetector triggers immediately within 120ms of vocal onset with zero trailing-silence delay', () => {
+test('AcousticHandsDetector ignores ambient noise, clicks, rumbles, and long chatter while firing on a deliberate standalone "Hands!"', () => {
   const detector = new AcousticHandsDetector();
 
-  // Fast calibration on quiet room hum (8 frames × 20ms = 160ms)
-  for (let i = 0; i < 8; i++) {
-    assert.equal(detector.processFrame(0.01, 0.3, 20), null);
+  // Calibrate on quiet room hum (14 frames × 20ms = 280ms)
+  for (let i = 0; i < 14; i++) {
+    assert.equal(detector.processFrame(0.012, 0.35, 20), null);
   }
 
-  // Brief click (40ms spike) followed by silence -> must NOT trigger
-  assert.equal(detector.processFrame(0.14, 0.7, 20), null);
-  assert.equal(detector.processFrame(0.14, 0.7, 20), null);
-  for (let i = 0; i < 8; i++) {
-    assert.equal(detector.processFrame(0.008, 0.2, 20), null);
-  }
-
-  // Low-frequency rumble (poor speechBandRatio) -> must NOT trigger
-  for (let i = 0; i < 10; i++) {
-    assert.equal(detector.processFrame(0.09, 0.12, 20), null);
+  // Quiet background sound / breath (rms 0.032 < 0.055 onset) -> must NOT trigger
+  for (let i = 0; i < 12; i++) {
+    assert.equal(detector.processFrame(0.032, 0.65, 20), null);
   }
   for (let i = 0; i < 8; i++) {
-    assert.equal(detector.processFrame(0.008, 0.2, 20), null);
+    assert.equal(detector.processFrame(0.01, 0.25, 20), null);
   }
 
-  // Spoken "Hands" -> MUST trigger immediately during onset (<= 120ms) WITHOUT waiting for silence!
-  let triggerAtMs = -1;
-  for (let i = 1; i <= 6; i++) {
-    const res = detector.processFrame(0.095, 0.72, 20);
-    if (res === 'call_waiter') {
-      triggerAtMs = i * 20;
+  // Sharp clap / click (80ms loud spike < 140ms min word length) -> must NOT trigger
+  for (let i = 0; i < 4; i++) {
+    assert.equal(detector.processFrame(0.14, 0.65, 20), null);
+  }
+  for (let i = 0; i < 8; i++) {
+    assert.equal(detector.processFrame(0.01, 0.25, 20), null);
+  }
+
+  // Low-frequency rumble / broadband noise (poor vocal purity) -> must NOT trigger
+  for (let i = 0; i < 14; i++) {
+    assert.equal(detector.processFrame(0.11, 0.25, 20), null);
+  }
+  for (let i = 0; i < 8; i++) {
+    assert.equal(detector.processFrame(0.01, 0.25, 20), null);
+  }
+
+  // Continuous background sentence (> 680ms) -> must NOT trigger
+  for (let i = 0; i < 40; i++) {
+    assert.equal(detector.processFrame(0.095, 0.72, 20), null);
+  }
+  // Wait out post-chatter cooldown
+  for (let i = 0; i < 55; i++) {
+    assert.equal(detector.processFrame(0.01, 0.25, 20), null);
+  }
+
+  // Deliberate standalone call of "Hands!" (260ms clear voice + 100ms end-of-word silence) -> MUST trigger!
+  for (let i = 0; i < 13; i++) {
+    assert.equal(detector.processFrame(0.1, 0.72, 20), null);
+  }
+  let fired = false;
+  for (let i = 0; i < 6; i++) {
+    if (detector.processFrame(0.01, 0.25, 20) === 'call_waiter') {
+      fired = true;
       break;
     }
   }
-  assert.ok(triggerAtMs > 0 && triggerAtMs <= 120, `expected <=120ms trigger, got ${triggerAtMs}ms`);
+  assert.equal(fired, true, 'expected deliberate standalone "Hands!" call to trigger');
 
-  // Continued frames of the same spoken word must NOT double-trigger
+  // Immediate follow-up during cooldown must NOT double-trigger
+  for (let i = 0; i < 13; i++) {
+    assert.equal(detector.processFrame(0.1, 0.72, 20), null);
+  }
   for (let i = 0; i < 6; i++) {
-    assert.equal(detector.processFrame(0.095, 0.72, 20), null);
+    assert.equal(detector.processFrame(0.01, 0.25, 20), null);
   }
 });
 
@@ -244,7 +270,28 @@ function makeRealisticHand(opts: {
   return joints;
 }
 
-test('classifyHandPose accurately classifies all 7 real human VR hand gestures', () => {
+test('computeVocalBandRatio separates spoken "Hands" from low-frequency rumble and broadband clicks/claps', () => {
+  const sampleRate = 48000;
+  // Simulate FFT of spoken "Hands": strong vocal formants (250-3400Hz) + moderate sibilance + light noise floor
+  const voiceSpectrum = new Uint8Array(512).fill(18);
+  for (let i = 5; i <= 75; i++) voiceSpectrum[i] = 155; // voiced vocal band
+  for (let i = 100; i <= 180; i++) voiceSpectrum[i] = 95; // "s" sibilance
+  const voiceRatio = computeVocalBandRatio(voiceSpectrum, sampleRate);
+  assert.ok(voiceRatio >= 0.6, `expected high vocal ratio for "Hands", got ${voiceRatio}`);
+
+  // Simulate low-frequency table bump / AC rumble (<150Hz)
+  const rumbleSpectrum = new Uint8Array(512).fill(10);
+  for (let i = 1; i <= 3; i++) rumbleSpectrum[i] = 190;
+  const rumbleRatio = computeVocalBandRatio(rumbleSpectrum, sampleRate);
+  assert.ok(rumbleRatio <= 0.25, `expected low vocal ratio for rumble, got ${rumbleRatio}`);
+
+  // Simulate broadband clap / click / room rustle (flat energy across all bands)
+  const clapSpectrum = new Uint8Array(512).fill(120);
+  const clapRatio = computeVocalBandRatio(clapSpectrum, sampleRate);
+  assert.ok(clapRatio <= 0.4, `expected low vocal ratio for broadband clap, got ${clapRatio}`);
+});
+
+test('classifyHandPose accurately classifies all 7 real & relaxed human VR hand gestures', () => {
   // 1. PINCH
   const pinch = classifyHandPose(
     makeRealisticHand({
@@ -254,11 +301,11 @@ test('classifyHandPose accurately classifies all 7 real human VR hand gestures',
   );
   assert.equal(pinch.gesture, 'pinch');
 
-  // 2. SPREAD (wide fingers -> Ignis Fire)
+  // 2. SPREAD (natural wide fingers -> Ignis Fire)
   const spread = classifyHandPose(
     makeRealisticHand({
       extended: { index: true, middle: true, ring: true, pinky: true },
-      spread: 0.032,
+      spread: 0.015, // realistic ~3cm adjacent tip gap on ~9cm palm
       thumbDir: 'neutral',
     }),
   );
@@ -268,13 +315,13 @@ test('classifyHandPose accurately classifies all 7 real human VR hand gestures',
   const palm = classifyHandPose(
     makeRealisticHand({
       extended: { index: true, middle: true, ring: true, pinky: true },
-      spread: 0.003,
+      spread: 0.002,
       thumbDir: 'neutral',
     }),
   );
   assert.equal(palm.gesture, 'open-palm');
 
-  // 4. POINT (index only -> Arcane Swirl)
+  // 4. POINT (index only -> Arcane Swirl, even with relaxed pinky)
   const point = classifyHandPose(
     makeRealisticHand({
       extended: { index: true, middle: false, ring: false, pinky: false },
@@ -283,7 +330,7 @@ test('classifyHandPose accurately classifies all 7 real human VR hand gestures',
   );
   assert.equal(point.gesture, 'point');
 
-  // 5. THUMBS UP (Brew Dish)
+  // 5. THUMBS UP (Brew Dish — including slightly tilted thumb)
   const thumbsUp = classifyHandPose(
     makeRealisticHand({
       extended: { index: false, middle: false, ring: false, pinky: false },
@@ -311,13 +358,15 @@ test('classifyHandPose accurately classifies all 7 real human VR hand gestures',
   assert.equal(fist.gesture, 'fist');
 });
 
-test('GestureHoldStabilizer requires brief intentional hold and prevents double-firing', () => {
+test('GestureHoldStabilizer survives brief tracking dropouts and prevents accidental misfires', () => {
   const stab = new GestureHoldStabilizer();
   assert.equal(stab.update('spread', 40).triggered, null);
+  // 2-frame optical dropout (32ms) must NOT wipe accumulated hold time!
+  assert.equal(stab.update(null, 32).active, 'spread');
   assert.equal(stab.update('spread', 40).triggered, null);
-  assert.equal(stab.update('spread', 50).triggered, 'spread');
-  // Holding same pose does not double-fire
+  assert.equal(stab.update('spread', 40).triggered, 'spread');
+  // Immediate subsequent frame does not double-fire
   assert.equal(stab.update('spread', 100).triggered, null);
-  // Switching pose clears lock cleanly
-  assert.equal(stab.update(null, 50).active, null);
+  // Full release (>90ms null) clears active pose cleanly
+  assert.equal(stab.update(null, 120).active, null);
 });
