@@ -337,83 +337,85 @@ export const INGREDIENT_COOKTOP_HINTS: Record<IngredientId, string> = {
   celestial_dew: 'Aether Vial',
 };
 
-export type VRGestureId =
-  | 'pinch'
-  | 'spread'
-  | 'point'
-  | 'open-palm'
-  | 'thumbs-up'
-  | 'thumbs-down'
-  | 'fist';
+export type VRGestureId = 'pinch';
+
+export type PinchStationId =
+  | 'ignite'
+  | 'stir'
+  | 'enchant'
+  | 'brew'
+  | 'clear'
+  | 'call-waiter';
 
 export interface VRGestureSchematicItem {
-  id: VRGestureId;
+  id: 'pinch-ingredient' | PinchStationId;
   pose: string;
   action: string;
   detail: string;
-  icon: string;
+  icon: 'pinch' | 'ignite' | 'stir' | 'enchant' | 'brew' | 'clear' | 'bell';
 }
 
 /**
- * Complete bare-hand VR gesture schematic so controllers are 100% optional.
- * Every gesture maps directly to an XR Blocks HeuristicGestureRecognizer pose.
+ * Pinch-only bare-hand VR control schematic (no fragile finger poses, no controllers needed).
+ * Every action uses the rock-solid native VR Pinch gesture on glowing 3D cooktop runes,
+ * ingredients, cauldron, or service bell — plus saying "Hands" aloud.
  */
 export const VR_GESTURE_SCHEMATIC: readonly VRGestureSchematicItem[] = [
   {
-    id: 'pinch',
-    pose: 'PINCH',
-    action: 'Pick / Tap',
-    detail: 'Thumb + index to pick ingredients or press buttons',
+    id: 'pinch-ingredient',
+    pose: 'PINCH ITEM',
+    action: 'Add / Remove',
+    detail: 'Pinch any glowing whimsical ingredient on the stone cooktop',
     icon: 'pinch',
   },
   {
-    id: 'spread',
-    pose: 'SPREAD',
-    action: 'Ignis Fire',
-    detail: 'Spread all fingers wide to stoke cauldron flames',
-    icon: 'spread',
+    id: 'ignite',
+    pose: 'PINCH IGNIS',
+    action: 'Fire Spell',
+    detail: 'Pinch the orange Flame Rune left of the cauldron to stoke fire',
+    icon: 'ignite',
   },
   {
-    id: 'point',
-    pose: 'POINT',
-    action: 'Swirl Stir',
-    detail: 'Point index finger to spin the arcane ladle',
-    icon: 'point',
+    id: 'stir',
+    pose: 'PINCH SWIRL',
+    action: 'Swirl Spell',
+    detail: 'Pinch the blue Vortex Rune behind the cauldron to stir (3x)',
+    icon: 'stir',
   },
   {
-    id: 'open-palm',
-    pose: 'FLAT PALM',
+    id: 'enchant',
+    pose: 'PINCH GLAZE',
     action: 'Rune Glaze',
-    detail: 'Hold flat palm out to enchant cooktop runes',
-    icon: 'palm',
+    detail: 'Pinch the golden Star Rune right of the cauldron (+30% value)',
+    icon: 'enchant',
   },
   {
-    id: 'thumbs-up',
-    pose: 'THUMBS UP',
+    id: 'brew',
+    pose: 'PINCH POT',
     action: 'Brew Dish',
-    detail: 'Give a thumbs up to plate the cauldron brew',
-    icon: 'thumbs-up',
+    detail: 'Pinch the glowing cauldron when 2–3 ingredients are inside',
+    icon: 'brew',
   },
   {
-    id: 'thumbs-down',
-    pose: 'THUMBS DOWN',
-    action: 'Clear Pot',
-    detail: 'Thumbs down to empty the cauldron and restart',
-    icon: 'thumbs-down',
+    id: 'clear',
+    pose: 'PINCH CLEAR',
+    action: 'Empty Pot',
+    detail: 'Pinch the crimson Clear Rune on the back-left cooktop to reset',
+    icon: 'clear',
   },
   {
-    id: 'fist',
+    id: 'call-waiter',
     pose: 'SAY "HANDS"',
     action: 'Call Waiter',
-    detail: 'Say "Hands" aloud (or close fist) to summon Sir Barnaby',
-    icon: 'fist',
+    detail: 'Say "Hands" aloud or pinch the Brass Service Bell beside the pass',
+    icon: 'bell',
   },
 ] as const;
 
-const SPELL_GESTURE_STEP: Record<SpellId, { gesture: string; label: string }> = {
-  ignite: { gesture: 'SPREAD', label: 'Ignis Fire' },
-  stir: { gesture: 'POINT', label: 'Swirl Spell' },
-  enchant: { gesture: 'FLAT PALM', label: 'Rune Glaze' },
+const SPELL_PINCH_STEP: Record<SpellId, { target: string; label: string }> = {
+  ignite: { target: 'PINCH IGNIS RUNE', label: 'Fire Spell' },
+  stir: { target: 'PINCH SWIRL RUNE', label: 'Swirl Spell' },
+  enchant: { target: 'PINCH GLAZE RUNE', label: 'Rune Glaze' },
 };
 
 export interface OrderDirections {
@@ -425,7 +427,7 @@ export interface OrderDirections {
 
 /**
  * Generates concise, high-readability Order Request Directions exclusively for the
- * currently ordered dish, with inline VR hand gestures and live checkmarks.
+ * currently ordered dish, using Pinch-only cooktop interactions + Voice "Hands".
  */
 export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirections {
   const order = snapshot.currentOrder;
@@ -439,7 +441,8 @@ export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirec
       patronLine,
       dishName,
       dishSubtitle,
-      stepsText: '1. PINCH: 2–3 Ingredients\n2. THUMBS UP: Brew Dish\n3. SAY "HANDS": Serve',
+      stepsText:
+        '1. PINCH: 2–3 Ingredients\n2. PINCH CAULDRON: Brew Dish\n3. SAY "HANDS" or PINCH BELL: Serve',
     };
   }
 
@@ -456,9 +459,9 @@ export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirec
   if (recipe.preferredSpell) {
     const spellDone =
       dishMatchesOrder || snapshot.activeSpells.includes(recipe.preferredSpell);
-    const spellInfo = SPELL_GESTURE_STEP[recipe.preferredSpell];
+    const spellInfo = SPELL_PINCH_STEP[recipe.preferredSpell];
     lines.push(
-      `2. ${spellInfo.gesture}:  ${spellDone ? '✓' : '○'} ${spellInfo.label} (+25 Cr)`,
+      `2. ${spellInfo.target}:  ${spellDone ? '✓' : '○'} ${spellInfo.label} (+25 Cr)`,
     );
   }
 
@@ -466,9 +469,9 @@ export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirec
   const serveStepNum = brewStepNum + 1;
 
   lines.push(
-    `${brewStepNum}. THUMBS UP:  ${dishMatchesOrder ? '✓ Plated!' : '○ Brew Dish'}`,
+    `${brewStepNum}. PINCH CAULDRON:  ${dishMatchesOrder ? '✓ Plated!' : '○ Brew Dish'}`,
   );
-  lines.push(`${serveStepNum}. SAY "HANDS":  ○ Summon Waiter`);
+  lines.push(`${serveStepNum}. SAY "HANDS" / BELL:  ○ Summon Waiter`);
 
   return {
     patronLine,

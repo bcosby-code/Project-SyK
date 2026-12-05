@@ -21,7 +21,6 @@ export interface HandTrackingStatus {
 }
 
 export interface RealHandCallbacks {
-  onGestureTriggered: (side: HandSide, gesture: VRGestureId) => void;
   onPinchAction: (
     side: HandSide,
     pinchPoint: THREE.Vector3,
@@ -33,12 +32,6 @@ export interface RealHandCallbacks {
 
 const GESTURE_GLOW_COLORS: Record<VRGestureId, number> = {
   pinch: 0xffe066,
-  spread: 0xff6b2b,
-  point: 0x38bdf8,
-  'open-palm': 0xfacc15,
-  'thumbs-up': 0x34d399,
-  'thumbs-down': 0xf87171,
-  fist: 0xc084fc,
 };
 
 const DEFAULT_HAND_COLOR = 0xe8c47a;
@@ -227,7 +220,7 @@ export class RealHandTracker {
         this.callbacks.onIndexTouch(side, _tipVec);
       }
 
-      // Emit triggered gesture / pinch action
+      // Emit triggered Pinch action (only gesture enabled for rock-solid VR control)
       if (triggered === 'pinch') {
         const thumbTip = joints['thumb-tip'];
         const wrist = joints['wrist'];
@@ -247,8 +240,6 @@ export class RealHandTracker {
           }
           this.callbacks.onPinchAction(side, _pinchPoint, _aimOrigin, _aimDir);
         }
-      } else if (triggered) {
-        this.callbacks.onGestureTriggered(side, triggered);
       }
     }
 

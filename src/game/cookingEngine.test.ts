@@ -24,6 +24,11 @@ import {
   GESTURE_TUTORIAL_STEPS,
   TutorialProgressTracker,
 } from '../xr/gestureTutorialData';
+import {
+  bindHandTrackingVRSessionManager,
+  requestHandTrackingVRSession,
+  type WebXRSessionManagerLike,
+} from '../xr/xrHandSession';
 
 test('defines exactly 5 base whimsical ingredients, 2 rare ingredients, and complete VR gesture schematic', () => {
   assert.equal(BASE_INGREDIENTS.length, 5);
@@ -407,4 +412,49 @@ test('TutorialProgressTracker steps through all 7 schematics, toggles overview, 
   assert.equal(tracker.toggleViewMode().viewMode, 'all');
   assert.equal(tracker.prev().currentStep.id, 'pinch');
   assert.equal(tracker.prev().stepIndex, 6);
+});
+
+test('requestHandTrackingVRSession and manager binding request immersive-vr with local-floor, bounded-floor, and hand-tracking', async () => {
+  const calls: Array<{ mode: XRSessionMode; init?: XRSessionInit }> = [];
+  const fakeSession = { id: 'mock-xr-session' } as unknown as XRSession;
+  const fakeXr = {
+    requestSession: async (mode: XRSessionMode, init?: XRSessionInit) => {
+      calls.push({ mode, init });
+      return fakeSession;
+    },
+  };
+
+  const direct = await requestHandTrackingVRSession(fakeXr);
+  assert.equal(direct, fakeSession);
+  assert.deepEqual(calls[0], {
+    mode: 'immersive-vr',
+    init: { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] },
+  });
+
+  let startedSession: XRSession | null = null;
+  const manager: WebXRSessionManagerLike = {
+    mode: 'immersive-ar',
+    xrModeSupported: true,
+    sessionInit: { optionalFeatures: ['local-floor', 'unbounded'] },
+    sessionOptions: { optionalFeatures: ['local-floor', 'unbounded'] },
+    onSessionStartedInternal: async (s) => {
+      startedSession = s;
+    },
+    startSession: () => {},
+  };
+  bindHandTrackingVRSessionManager(manager, fakeXr);
+  assert.equal(manager.mode, 'immersive-vr');
+  assert.deepEqual(manager.sessionOptions?.optionalFeatures, [
+    'local-floor',
+    'bounded-floor',
+    'hand-tracking',
+  ]);
+  manager.startSession();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(startedSession, fakeSession);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], {
+    mode: 'immersive-vr',
+    init: { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] },
+  });
 });

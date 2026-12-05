@@ -9,27 +9,27 @@ import {
   type CookingStateSnapshot,
   type IngredientId,
   type SpellId,
-  type VRGestureId,
+  type VRGestureSchematicItem,
 } from '../game/cookingEngine';
 
-function renderGestureSvg(id: VRGestureId): string {
+function renderGestureSvg(icon: VRGestureSchematicItem['icon']): string {
   const stroke = 'currentColor';
-  switch (id) {
+  switch (icon) {
     case 'pinch':
       return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><circle cx="14" cy="14" r="4" fill="none" stroke="#ffd166" stroke-width="2.2"/><path d="M10 26V17c0-2 2-3 4-3m4 0c2 0 4 1.5 4 4v9M22 17v-5c0-1.5 2.5-1.5 2.5 0v7M24.5 19v-4c0-1.5 2.5-1.5 2.5 0v7c0 5-3.5 9-9 9h-2c-4 0-6-2.5-6-5" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'spread':
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M10 21l-4-6m8 3l-2-10m6 9V6m4 11l3-9m0 12l5-5M11 22c0 5.5 3.5 9 8 9s8-3.5 8-9v-2H11v2z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'point':
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M16 18V6a2 2 0 0 1 4 0v12m0 0a2 2 0 0 1 4 0v3m0-1a2 2 0 0 1 4 0v5c0 5-3.5 8-9 8h-2c-4.5 0-7-3-7-7v-5a2 2 0 0 1 4 0v2" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'open-palm':
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M12 18V9a1.8 1.8 0 0 1 3.6 0v8M15.6 17V7a1.8 1.8 0 0 1 3.6 0v10M19.2 17V8a1.8 1.8 0 0 1 3.6 0v9M22.8 17v-6a1.8 1.8 0 0 1 3.6 0v13c0 5-3.5 8-8.4 8h-1.2c-4.5 0-7.8-3.2-7.8-8v-5a2 2 0 0 1 3-1.6" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'thumbs-up':
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M14 16l3-9a2.5 2.5 0 0 1 4.5 1.5L20.5 14H27a2.5 2.5 0 0 1 2.4 3.1l-2 9A2.8 2.8 0 0 1 24.7 28H14V16zM8 16h6v12H8z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'thumbs-down':
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M14 20l3 9a2.5 2.5 0 0 0 4.5-1.5L20.5 22H27a2.5 2.5 0 0 0 2.4-3.1l-2-9A2.8 2.8 0 0 0 24.7 8H14v12zM8 8h6v12H8z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    case 'fist':
+    case 'ignite':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M18 6c4 6 8 9.5 8 15a8 8 0 1 1-16 0c0-3.8 2-6.5 4-9 0 2.2 1.2 3.5 2.5 4 0-4 0.5-7 1.5-10z" fill="none" stroke="#ff6b2b" stroke-width="2.2" stroke-linejoin="round"/></svg>`;
+    case 'stir':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M26 15a8.5 8.5 0 1 0-2.5 7.5M23 11l3 4-4.5 1" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="18" r="2.5" fill="#38bdf8"/></svg>`;
+    case 'enchant':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M18 5l3.5 9.5L31 18l-9.5 3.5L18 31l-3.5-9.5L5 18l9.5-3.5z" fill="none" stroke="#facc15" stroke-width="2.2" stroke-linejoin="round"/></svg>`;
+    case 'brew':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M10 15h16a7 7 0 0 1 2 5c0 5-4 9-10 9s-10-4-10-9a7 7 0 0 1 2-5zM13 11c0-2 2-3 2-5M21 11c0-2 2-3 2-5" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'clear':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><circle cx="18" cy="18" r="11" fill="none" stroke="#f87171" stroke-width="2.2"/><path d="M13 13l10 10M23 13L13 23" fill="none" stroke="#f87171" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+    case 'bell':
     default:
-      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><rect x="9" y="13" width="18" height="15" rx="6" fill="none" stroke="${stroke}" stroke-width="2"/><path d="M13 13v5m4-5v5m4-5v5m-10 2h9" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round"/></svg>`;
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M8 25h20M11 25a7 7 0 0 1 14 0M18 11v4M15 11h6" fill="none" stroke="#ffd166" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
 }
 
@@ -344,14 +344,14 @@ export class HudOverlay {
 
         <div class="grimoire-body">
           <section class="grimoire-section">
-            <h3>1. VR Hand Gesture Schematic (Controllers Optional)</h3>
-            <p class="grimoire-lead">Play the entire kitchen bare-handed in VR — no controllers required. Tilt your headset up and down freely, and say strictly <strong>"Hands"</strong> aloud to summon Sir Barnaby instantaneously.</p>
+            <h3>1. VR Pinch &amp; Cooktop Schematic (Controllers Optional)</h3>
+            <p class="grimoire-lead">Control the entire kitchen with simple <strong>Pinch</strong> gestures on glowing stone cooktop runes, ingredients, the cauldron, and the Brass Service Bell — or say strictly <strong>"Hands"</strong> aloud to summon Sir Barnaby instantaneously.</p>
             <div class="gesture-schematic-grid">
               ${VR_GESTURE_SCHEMATIC.map(
                 (item) => `
                 <div class="gesture-card">
                   <div class="gesture-card-top">
-                    ${renderGestureSvg(item.id)}
+                    ${renderGestureSvg(item.icon)}
                     <div>
                       <div class="gesture-pose">${item.pose}</div>
                       <div class="gesture-action">${item.action}</div>
@@ -368,16 +368,16 @@ export class HudOverlay {
             <h3>2. Mastering Spell-Based Cooking</h3>
             <div class="spell-grid">
               <div class="spell-card">
-                <strong>Ignis Hearth (SPREAD Hand)</strong>
-                <p>Raises flame: <em>Warm</em> → <em>Simmer (+15%)</em> → <em>Dragonfire (+35%)</em>. Pair with Ember Pepper to unlock Phoenix Spice.</p>
+                <strong>Ignis Hearth (PINCH Ignis Rune)</strong>
+                <p>Pinch the orange Flame Rune left of the cauldron to raise flame: <em>Warm</em> → <em>Simmer (+15%)</em> → <em>Dragonfire (+35%)</em>. Pair with Ember Pepper to unlock Phoenix Spice.</p>
               </div>
               <div class="spell-card">
-                <strong>Arcane Swirl (POINT Hand)</strong>
-                <p>Spins the brass ladle up to 3 resonance stacks (+18% potency each).</p>
+                <strong>Arcane Swirl (PINCH Swirl Rune)</strong>
+                <p>Pinch the blue Vortex Rune behind the cauldron to spin the brass ladle up to 3 resonance stacks (+18% potency each).</p>
               </div>
               <div class="spell-card">
-                <strong>Rune Glaze (FLAT PALM)</strong>
-                <p>Illuminates cooktop runes (+30% potency) for maximum Gold Crowns.</p>
+                <strong>Rune Glaze (PINCH Glaze Rune)</strong>
+                <p>Pinch the golden Star Rune right of the cauldron (+30% potency) for maximum Gold Crowns.</p>
               </div>
             </div>
           </section>

@@ -1,5 +1,9 @@
 import * as xb from 'xrblocks';
 import { CookingGameScene } from './scene/CookingGameScene';
+import {
+  bindHandTrackingVRSessionManager,
+  type WebXRSessionManagerLike,
+} from './xr/xrHandSession';
 
 function isSoftwareWebGL(): boolean {
   try {
@@ -62,9 +66,9 @@ async function start(): Promise<void> {
   options.enableGestures();
   options.enableReticles();
 
-  if (!options.webxrOptionalFeatures.includes('hand-tracking')) {
-    options.webxrOptionalFeatures.push('hand-tracking');
-  }
+  // Keep exact deduplicated floor spaces here; xb.init() appends 'hand-tracking'
+  // when options.hands.enabled is true -> ['local-floor', 'bounded-floor', 'hand-tracking'].
+  options.webxrOptionalFeatures = ['local-floor', 'bounded-floor'];
 
   options.gestures.minimumConfidence = 0.38;
   options.gestures.setGestureEnabled('pinch', true);
@@ -96,6 +100,14 @@ async function start(): Promise<void> {
 
   xb.add(new CookingGameScene());
   await xb.init(options);
+
+  // Bind explicit navigator.xr.requestSession('immersive-vr', {
+  //   optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+  // }) for VR hand-tracking sessions.
+  const coreWithSession = xb.core as unknown as {
+    webXRSessionManager?: WebXRSessionManagerLike;
+  };
+  bindHandTrackingVRSessionManager(coreWithSession.webXRSessionManager);
 
   // Add Enter / Space keyboard shortcut on Title screen to launch Simulator / XR cleanly
   window.addEventListener('keydown', (event) => {

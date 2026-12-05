@@ -15,7 +15,9 @@ import {
   buildOrderDirections,
   clampPitchAngle,
   getIngredientById,
+  getRecipeById,
   type IngredientId,
+  type PinchStationId,
   type SpellId,
   type VRGestureId,
 } from '../game/cookingEngine';
@@ -26,6 +28,7 @@ import type { HandSide } from '../xr/handGestureClassifier';
 import { WhimsicalIngredientActor, buildPlatedDishMesh } from './IngredientBuilder';
 import { MagicParticles } from './MagicParticles';
 import { buildMedievalKitchen, type KitchenHandles } from './MedievalKitchen';
+import { PinchStationActor, type PinchStationConfig } from './PinchStationActor';
 import { WaiterCharacter } from './WaiterCharacter';
 
 const COOKTOP_Y = 0.92;
@@ -38,6 +41,63 @@ const INGREDIENT_POSITIONS: Record<IngredientId, THREE.Vector3> = {
   phoenix_spice: new THREE.Vector3(-0.82, COOKTOP_Y, -1.24),
   celestial_dew: new THREE.Vector3(0.42, COOKTOP_Y, -1.32),
 };
+
+const PINCH_STATION_CONFIGS: readonly PinchStationConfig[] = [
+  {
+    id: 'ignite',
+    label: 'IGNIS',
+    position: new THREE.Vector3(-0.46, COOKTOP_Y, -1.04),
+    colorHex: '#ff6b2b',
+    glowHex: '#ff9f1c',
+    hitRadius: 0.1,
+    hitHeight: 0.2,
+  },
+  {
+    id: 'stir',
+    label: 'SWIRL',
+    position: new THREE.Vector3(-0.32, COOKTOP_Y, -1.34),
+    colorHex: '#38bdf8',
+    glowHex: '#7dd3fc',
+    hitRadius: 0.1,
+    hitHeight: 0.2,
+  },
+  {
+    id: 'enchant',
+    label: 'GLAZE',
+    position: new THREE.Vector3(0.44, COOKTOP_Y, -1.04),
+    colorHex: '#eab308',
+    glowHex: '#fde047',
+    hitRadius: 0.1,
+    hitHeight: 0.2,
+  },
+  {
+    id: 'clear',
+    label: 'CLEAR',
+    position: new THREE.Vector3(-0.56, COOKTOP_Y, -1.36),
+    colorHex: '#ef4444',
+    glowHex: '#fca5a5',
+    hitRadius: 0.095,
+    hitHeight: 0.19,
+  },
+  {
+    id: 'brew',
+    label: 'BREW CAULDRON',
+    position: new THREE.Vector3(0.0, COOKTOP_Y, -1.13),
+    colorHex: '#10b981',
+    glowHex: '#6ee7b7',
+    hitRadius: 0.24,
+    hitHeight: 0.34,
+  },
+  {
+    id: 'call-waiter',
+    label: 'SERVICE BELL',
+    position: new THREE.Vector3(0.97, COOKTOP_Y, -1.13),
+    colorHex: '#d9a84e',
+    glowHex: '#ffe066',
+    hitRadius: 0.11,
+    hitHeight: 0.16,
+  },
+];
 
 const _targetLiquidColor = new THREE.Color(0x3b82f6);
 const _tempColor = new THREE.Color();
@@ -61,6 +121,7 @@ export class CookingGameScene extends xb.Script {
   private readonly engine = new CookingEngine();
   private readonly sound = new SoundEngine();
   private readonly ingredientActors = new Map<IngredientId, WhimsicalIngredientActor>();
+  private readonly pinchStations = new Map<PinchStationId, PinchStationActor>();
   private readonly particles = new MagicParticles();
 
   private kitchen!: KitchenHandles;
@@ -89,16 +150,19 @@ export class CookingGameScene extends xb.Script {
   private guideCard!: xb.UICard;
   private guideRareText!: xb.UIText;
 
-  // Direct WebXR Real-Hand Registration & Calibrated Gesture Pipeline
+  // Direct WebXR Real-Hand Registration & Pinch-Only Pipeline
   private realHandTracker!: RealHandTracker;
   private gestureTutorial!: HandGestureTutorial;
   private tutorialActive = false;
   private lastHandStatusKey = '';
-  private readonly touchedIngredientLatch: Record<HandSide, IngredientId | null> = {
+  private readonly touchedTargetLatch: Record<
+    HandSide,
+    { kind: 'ingredient'; id: IngredientId } | { kind: 'station'; id: PinchStationId } | null
+  > = {
     left: null,
     right: null,
   };
-  private readonly rayToIng = new THREE.Vector3();
+  private readonly rayToTarget = new THREE.Vector3();
 
   // Vision Panning State (VR headset tracks natively; desktop simulator pans smoothly up/down & left/right)
   private targetPitch = -0.14;
@@ -117,8 +181,6 @@ export class CookingGameScene extends xb.Script {
   private lastVoiceBarStr = '';
   private elapsed = 0;
   private sessionActive = false;
-  private gestureCooldown = 0;
-  private lastRealHandGestureMs = 0;
 
   // Bound event listeners for clean disposal
   private readonly boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
@@ -131,12 +193,6 @@ export class CookingGameScene extends xb.Script {
   private readonly onWindowBlur = () => {
     this.heldKeys.clear();
     this.draggingLook = false;
-  };
-  private readonly onGestureStart = (event: { detail?: { name?: string; hand?: string } }) => {
-    const name = event.detail?.name as VRGestureId | undefined;
-    if (!name || name === 'pinch') return;
-    const side: HandSide = event.detail?.hand === 'left' ? 'left' : 'right';
-    this.triggerHandGesture(name, side, 'xb-heuristic');
   };
 
   init(): void {
@@ -213,6 +269,13 @@ export class CookingGameScene extends xb.Script {
       this.add(actor);
     }
 
+    // Build Pinch-Activated 3D Cooktop Runes (Ignis, Swirl, Glaze, Clear), Brew Cauldron & Service Bell
+    for (const cfg of PINCH_STATION_CONFIGS) {
+      const station = new PinchStationActor(cfg, (id) => this.handlePinchStation(id));
+      this.pinchStations.set(cfg.id, station);
+      this.add(station);
+    }
+
     // Build Pooled Magical Particle System
     this.add(this.particles.mesh);
 
@@ -227,9 +290,8 @@ export class CookingGameScene extends xb.Script {
     );
     this.add(this.waiter.group);
 
-    // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands
+    // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands (Pinch-Only!)
     this.realHandTracker = new RealHandTracker({
-      onGestureTriggered: (side, gesture) => this.triggerHandGesture(gesture, side, 'real-hand'),
       onPinchAction: (side, pinchPoint, aimOrigin, aimDir) =>
         this.handleRealHandPinch(side, pinchPoint, aimOrigin, aimDir),
       onIndexTouch: (side, tipPos) => this.handleRealHandTouch(side, tipPos),
@@ -239,7 +301,7 @@ export class CookingGameScene extends xb.Script {
     // Build XR Blocks World-Space Spatial UI Cards
     this.buildSpatialUI();
 
-    // Build Pre-Game Hand Gesture Schematic Tutorial (shown ahead of game start; zero change to gameplay UI)
+    // Build Pre-Game Pinch & Cooktop Schematic Tutorial
     this.gestureTutorial = new HandGestureTutorial({
       onStartGame: () => this.finishTutorialAndStartGame(),
       onPoseMatched: () => this.sound.playUnlockRare(),
@@ -266,9 +328,6 @@ export class CookingGameScene extends xb.Script {
       onCommand: (cmd, heardText, mode) => this.handleVoiceCommand(cmd, heardText, mode),
       onAudioLevel: (level) => this.handleVoiceAudioLevel(level),
     });
-
-    // Attach Hand Gesture listeners
-    xb.core.gestureRecognition?.addEventListener('gesturestart', this.onGestureStart);
 
     // Attach desktop look-around & keyboard controls
     window.addEventListener('keydown', this.boundKeyDown);
@@ -389,7 +448,7 @@ export class CookingGameScene extends xb.Script {
       },
       children: [
         new xb.UIText({
-          text: 'VR HAND GESTURES (NO CONTROLLERS NEEDED)',
+          text: 'VR PINCH & COOKTOP CONTROLS (NO CONTROLLERS)',
           style: {
             fontSize: 18,
             fontWeight: 'bold',
@@ -399,7 +458,7 @@ export class CookingGameScene extends xb.Script {
         }),
         ...gestureRows,
         new xb.UIText({
-          text: 'SAY "HANDS" (or FIST)  →  Summon Sir Barnaby',
+          text: 'SAY "HANDS" or PINCH BELL  →  Summon Sir Barnaby',
           style: {
             fontSize: 20,
             fontWeight: 'bold',
@@ -634,7 +693,7 @@ export class CookingGameScene extends xb.Script {
       style: { flexGrow: 1, flexBasis: 0, minHeight: 240, gap: 14 },
       children: [
         new xb.UIText({
-          text: 'VR HAND GESTURE SCHEMATIC (CONTROLLERS OPTIONAL)\n• PINCH: Pick ingredients or tap VR buttons\n• SPREAD: Ignis Fire (+15% / +35%)\n• POINT: Arcane Swirl (3× +18%)\n• FLAT PALM: Rune Glaze (+30%)\n• THUMBS UP: Brew Dish  |  THUMBS DOWN: Clear\n• SAY "HANDS" (or FIST): Summon Sir Barnaby immediately',
+          text: 'VR PINCH & COOKTOP CONTROLS (CONTROLLERS OPTIONAL)\n• PINCH INGREDIENT: Add or remove in cauldron\n• PINCH IGNIS RUNE: Ignis Fire (+15% / +35%)\n• PINCH SWIRL RUNE: Arcane Swirl (3× +18%)\n• PINCH GLAZE RUNE: Rune Glaze (+30%)\n• PINCH CAULDRON: Brew Dish  |  PINCH CLEAR RUNE: Reset\n• SAY "HANDS" or PINCH BELL: Summon Sir Barnaby immediately',
           style: {
             fontSize: 20,
             fontWeight: 'bold',
@@ -737,40 +796,25 @@ export class CookingGameScene extends xb.Script {
     this.syncUI();
   }
 
-  private triggerHandGesture(
-    gesture: VRGestureId,
-    side: HandSide,
-    source: 'real-hand' | 'xb-heuristic',
-  ): void {
+  private handlePinchStation(id: PinchStationId): void {
     if (this.tutorialActive) return;
-    const now = performance.now();
-    if (source === 'xb-heuristic') {
-      // Never double-fire when RealHandTracker is handling live gestures
-      if (this.gestureCooldown > 0 || now - this.lastRealHandGestureMs < 750) return;
-      this.gestureCooldown = 0.85;
-    } else {
-      // RealHandTracker's per-hand GestureHoldStabilizer already debounces each hand independently!
-      this.lastRealHandGestureMs = now;
-    }
-
-    const handTag = side === 'left' ? 'Left Hand' : 'Right Hand';
-    if (gesture === 'spread') {
-      this.showStatusBanner(`${handTag}: SPREAD — Casting Ignis Fire!`, 2400);
+    this.pinchStations.get(id)?.triggerPulse();
+    if (id === 'ignite') {
+      this.showStatusBanner('Pinched Ignis Rune — Casting Ignis Hearth!', 2200);
       this.handleCastSpell('ignite');
-    } else if (gesture === 'point') {
-      this.showStatusBanner(`${handTag}: POINT — Casting Arcane Swirl!`, 2400);
+    } else if (id === 'stir') {
+      this.showStatusBanner('Pinched Swirl Rune — Casting Arcane Swirl!', 2200);
       this.handleCastSpell('stir');
-    } else if (gesture === 'open-palm') {
-      this.showStatusBanner(`${handTag}: FLAT PALM — Casting Rune Glaze!`, 2400);
+    } else if (id === 'enchant') {
+      this.showStatusBanner('Pinched Glaze Rune — Casting Rune Glaze!', 2200);
       this.handleCastSpell('enchant');
-    } else if (gesture === 'thumbs-up') {
-      this.showStatusBanner(`${handTag}: THUMBS UP — Brewing Dish!`, 2400);
+    } else if (id === 'brew') {
       this.handleBrew();
-    } else if (gesture === 'thumbs-down') {
-      this.showStatusBanner(`${handTag}: THUMBS DOWN — Cauldron Cleared!`, 2400);
+    } else if (id === 'clear') {
+      this.showStatusBanner('Pinched Clear Rune — Cauldron Emptied!', 2000);
       this.handleClearCauldron();
-    } else if (gesture === 'fist') {
-      this.handleCallWaiter('gesture');
+    } else if (id === 'call-waiter') {
+      this.handleCallWaiter('bell');
     }
   }
 
@@ -781,80 +825,101 @@ export class CookingGameScene extends xb.Script {
     aimDir: THREE.Vector3,
   ): void {
     if (this.tutorialActive) return;
-    // 1. Direct proximity pinch on any cooktop ingredient (within 15cm)
-    let bestId: IngredientId | null = null;
-    let bestDist = 0.15;
+
+    // 1. Direct proximity pinch on any cooktop ingredient OR pinch station (within generous radius)
+    let bestHit:
+      | { kind: 'ingredient'; id: IngredientId; dist: number }
+      | { kind: 'station'; id: PinchStationId; dist: number }
+      | null = null;
+
     for (const def of ALL_INGREDIENTS) {
       if (!this.engine.isIngredientUnlocked(def.id)) continue;
-      const pos = INGREDIENT_POSITIONS[def.id];
-      const d = pinchPoint.distanceTo(pos);
-      if (d < bestDist) {
-        bestDist = d;
-        bestId = def.id;
+      const d = pinchPoint.distanceTo(INGREDIENT_POSITIONS[def.id]);
+      if (d < 0.15 && (!bestHit || d < bestHit.dist)) {
+        bestHit = { kind: 'ingredient', id: def.id, dist: d };
+      }
+    }
+    for (const station of this.pinchStations.values()) {
+      const limit = Math.max(0.15, station.hitRadius + 0.05);
+      const d = pinchPoint.distanceTo(station.hitCenterWorld);
+      if (d < limit && (!bestHit || d < bestHit.dist)) {
+        bestHit = { kind: 'station', id: station.stationId, dist: d };
       }
     }
 
-    // 2. Seated/arm's-length pinch: test hand aim ray against ingredient hit spheres
-    if (!bestId) {
-      let bestRayScore = 0.14;
+    // 2. Seated / arm's-length pinch: test hand aim ray against all ingredients & cooktop stations
+    if (!bestHit) {
+      let bestRayScore = 0.15;
       for (const def of ALL_INGREDIENTS) {
         if (!this.engine.isIngredientUnlocked(def.id)) continue;
         const pos = INGREDIENT_POSITIONS[def.id];
-        this.rayToIng.subVectors(pos, aimOrigin);
-        const along = this.rayToIng.dot(aimDir);
-        if (along < 0.08 || along > 2.4) continue;
-        const perpSq = this.rayToIng.lengthSq() - along * along;
-        const perp = Math.sqrt(Math.max(0, perpSq));
+        this.rayToTarget.subVectors(pos, aimOrigin);
+        const along = this.rayToTarget.dot(aimDir);
+        if (along < 0.08 || along > 2.5) continue;
+        const perp = Math.sqrt(Math.max(0, this.rayToTarget.lengthSq() - along * along));
         if (perp < bestRayScore) {
           bestRayScore = perp;
-          bestId = def.id;
+          bestHit = { kind: 'ingredient', id: def.id, dist: perp };
+        }
+      }
+      for (const station of this.pinchStations.values()) {
+        this.rayToTarget.subVectors(station.hitCenterWorld, aimOrigin);
+        const along = this.rayToTarget.dot(aimDir);
+        if (along < 0.08 || along > 2.5) continue;
+        const perp = Math.sqrt(Math.max(0, this.rayToTarget.lengthSq() - along * along));
+        const maxPerp = Math.min(bestRayScore, Math.max(0.14, station.hitRadius));
+        if (perp < maxPerp) {
+          bestRayScore = perp;
+          bestHit = { kind: 'station', id: station.stationId, dist: perp };
         }
       }
     }
 
-    if (bestId) {
-      const handTag = side === 'left' ? 'Left' : 'Right';
-      this.showStatusBanner(`${handTag} Pinch — ${getIngredientById(bestId).shortName}!`, 1800);
-      this.handleSelectIngredient(bestId);
+    if (!bestHit) return;
+    const handTag = side === 'left' ? 'Left' : 'Right';
+    if (bestHit.kind === 'ingredient') {
+      this.showStatusBanner(`${handTag} Pinch — ${getIngredientById(bestHit.id).shortName}!`, 1800);
+      this.handleSelectIngredient(bestHit.id);
+    } else {
+      this.handlePinchStation(bestHit.id);
     }
   }
 
   private handleRealHandTouch(side: HandSide, tipPos: THREE.Vector3): void {
     if (this.tutorialActive) return;
-    const latched = this.touchedIngredientLatch[side];
+    const latched = this.touchedTargetLatch[side];
     if (latched) {
-      // Release touch latch once fingertip moves >16cm away from latched ingredient
-      if (tipPos.distanceTo(INGREDIENT_POSITIONS[latched]) > 0.16) {
-        this.touchedIngredientLatch[side] = null;
+      const targetPos =
+        latched.kind === 'ingredient'
+          ? INGREDIENT_POSITIONS[latched.id]
+          : this.pinchStations.get(latched.id)?.hitCenterWorld;
+      if (!targetPos || tipPos.distanceTo(targetPos) > 0.17) {
+        this.touchedTargetLatch[side] = null;
       }
       return;
     }
 
     for (const def of ALL_INGREDIENTS) {
       if (!this.engine.isIngredientUnlocked(def.id)) continue;
-      const pos = INGREDIENT_POSITIONS[def.id];
-      if (tipPos.distanceTo(pos) <= 0.11) {
-        this.touchedIngredientLatch[side] = def.id;
+      if (tipPos.distanceTo(INGREDIENT_POSITIONS[def.id]) <= 0.11) {
+        this.touchedTargetLatch[side] = { kind: 'ingredient', id: def.id };
         this.handleSelectIngredient(def.id);
+        return;
+      }
+    }
+
+    for (const station of this.pinchStations.values()) {
+      const touchDist = station.stationId === 'brew' ? 0.18 : 0.11;
+      if (tipPos.distanceTo(station.hitCenterWorld) <= touchDist) {
+        this.touchedTargetLatch[side] = { kind: 'station', id: station.stationId };
+        this.handlePinchStation(station.stationId);
         return;
       }
     }
   }
 
   private updateHandTrackingReadout(handStatus: HandTrackingStatus): void {
-    const poseLabel = (p: VRGestureId | null): string => {
-      if (!p) return 'Open';
-      switch (p) {
-        case 'open-palm':
-          return 'FLAT PALM';
-        case 'thumbs-up':
-          return 'THUMBS UP';
-        case 'thumbs-down':
-          return 'THUMBS DOWN';
-        default:
-          return p.toUpperCase();
-      }
-    };
+    const poseLabel = (p: VRGestureId | null): string => (p === 'pinch' ? 'PINCH' : 'Ready');
 
     const key = `${handStatus.leftTracked}|${handStatus.rightTracked}|${handStatus.leftPose ?? ''}|${handStatus.rightPose ?? ''}`;
     if (key === this.lastHandStatusKey) return;
@@ -866,11 +931,11 @@ export class CookingGameScene extends xb.Script {
 
     const activePose = handStatus.rightPose ?? handStatus.leftPose;
     if (trackedList.length > 0) {
-      const poseText = activePose ? `  ·  ${poseLabel(activePose)}` : '  ·  Ready';
+      const poseText = `  ·  ${poseLabel(activePose)}`;
       this.vrHandsStatusText.text = `HANDS: ${trackedList.join('  ')}${poseText}`;
       this.vrHandsStatusText.style.color = '#6ee7b7';
     } else {
-      this.vrHandsStatusText.text = 'HANDS: Raise bare hands in VR';
+      this.vrHandsStatusText.text = 'HANDS: Pinch cooktop items in VR';
       this.vrHandsStatusText.style.color = '#fde68a';
     }
 
@@ -936,7 +1001,7 @@ export class CookingGameScene extends xb.Script {
   }
 
   private handleCallWaiter(
-    source: 'voice' | 'button' | 'spatial' | 'key' | 'gesture',
+    source: 'voice' | 'button' | 'spatial' | 'key' | 'bell',
     heardPhrase?: string,
   ): void {
     if (this.waiter.isBusy()) {
@@ -952,8 +1017,8 @@ export class CookingGameScene extends xb.Script {
     const prefix =
       source === 'voice' && heardPhrase
         ? `Heard "${heardPhrase}" — `
-        : source === 'gesture'
-          ? 'Gesture: FIST — '
+        : source === 'bell'
+          ? 'Rang Brass Bell — '
           : 'Chef called "Hands" — ';
     if (hasDish) {
       this.showStatusBanner(`${prefix}Sir Barnaby is coming to serve your dish!`);
@@ -1256,6 +1321,23 @@ export class CookingGameScene extends xb.Script {
       actor.setSelected(snap.selectedIngredients.includes(id));
     }
 
+    // Highlight active/recommended 3D Pinch Stations (Order Spell Rune, Brew Cauldron, Service Bell)
+    const orderRecipe = getRecipeById(snap.currentOrder.desiredRecipeId);
+    const preferredSpell = orderRecipe?.preferredSpell;
+    const canBrew = snap.selectedIngredients.length >= 2 && !snap.readyDish;
+    this.pinchStations
+      .get('ignite')
+      ?.setHighlighted(snap.activeSpells.includes('ignite') || preferredSpell === 'ignite');
+    this.pinchStations
+      .get('stir')
+      ?.setHighlighted(snap.activeSpells.includes('stir') || preferredSpell === 'stir');
+    this.pinchStations
+      .get('enchant')
+      ?.setHighlighted(snap.activeSpells.includes('enchant') || preferredSpell === 'enchant');
+    this.pinchStations.get('brew')?.setHighlighted(canBrew);
+    this.pinchStations.get('clear')?.setHighlighted(snap.selectedIngredients.length > 0);
+    this.pinchStations.get('call-waiter')?.setHighlighted(Boolean(snap.readyDish) && !waiterBusy);
+
     // Update Enlarged Left Order Request Directions Card (current ordered food only)
     const directions = buildOrderDirections(snap);
     this.orderDishTitleText.text = directions.dishName;
@@ -1264,7 +1346,7 @@ export class CookingGameScene extends xb.Script {
 
     // Update Right VR Kitchen Controls Card
     this.vrStatusText.text = snap.lastEventMessage;
-    this.spatialBrewBtn.disabled = snap.selectedIngredients.length < 2 || Boolean(snap.readyDish);
+    this.spatialBrewBtn.disabled = !canBrew;
     this.spatialWaiterBtn.disabled = waiterBusy;
 
     const phoenixStatus = snap.unlockedRare.includes('phoenix_spice') ? 'UNLOCKED' : 'LOCKED';
@@ -1290,9 +1372,6 @@ export class CookingGameScene extends xb.Script {
   update(): void {
     const dt = Math.min(xb.getDeltaTime() || 0.016, 0.05);
     this.elapsed += dt;
-    if (this.gestureCooldown > 0) {
-      this.gestureCooldown = Math.max(0, this.gestureCooldown - dt);
-    }
 
     // Smooth vertical & horizontal vision panning in desktop simulator
     // Only drives camera rotation while a pan input or Look ↑/↓ animation is active so
@@ -1392,9 +1471,12 @@ export class CookingGameScene extends xb.Script {
       snap.heatLevel === 'dragonfire' ? 4.4 : snap.heatLevel === 'simmer' ? 3.6 : 2.9;
     this.hearthPointLight.intensity = baseIntensity + Math.sin(this.elapsed * 8.4) * 0.35;
 
-    // Update whimsical ingredient actors
+    // Update whimsical ingredient actors & pinch cooktop stations
     for (const actor of this.ingredientActors.values()) {
       actor.updateActor(dt, this.elapsed);
+    }
+    for (const station of this.pinchStations.values()) {
+      station.updateStation(dt, this.elapsed);
     }
 
     // Gentle hover rotation on freshly plated dish on the stone serving pass
@@ -1402,14 +1484,14 @@ export class CookingGameScene extends xb.Script {
       this.platedDishMesh.rotation.y += dt * 0.55;
     }
 
-    // Update Direct WebXR Real-Hand Registration, 3D Articulated Hands & Gesture Classifier
+    // Update Direct WebXR Real-Hand Registration, 3D Articulated Hands & Pinch Classifier
     let handStatus: HandTrackingStatus | undefined;
     if (this.realHandTracker) {
       handStatus = this.realHandTracker.update(dt);
       this.updateHandTrackingReadout(handStatus);
     }
 
-    // Update Pre-Game Hand Gesture Schematic Tutorial & live VR hand verification
+    // Update Pre-Game Pinch & Cooktop Schematic Tutorial
     if (this.tutorialActive && this.gestureTutorial) {
       this.gestureTutorial.update(dt, handStatus);
     }
@@ -1439,13 +1521,15 @@ export class CookingGameScene extends xb.Script {
     window.removeEventListener('pointermove', this.onPointerMoveLook);
     window.removeEventListener('pointerup', this.onPointerUpLook);
     window.removeEventListener('blur', this.onWindowBlur);
-    xb.core.gestureRecognition?.removeEventListener('gesturestart', this.onGestureStart);
 
     this.kitchen?.dispose();
     this.waiter?.dispose();
     this.particles.dispose();
     for (const actor of this.ingredientActors.values()) {
       actor.dispose();
+    }
+    for (const station of this.pinchStations.values()) {
+      station.dispose();
     }
     this.envRenderTarget?.dispose();
     this.hud?.dispose();
