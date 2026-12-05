@@ -211,7 +211,8 @@ export class WaiterCharacter {
   summon(): boolean {
     if (this.state !== 'idle_hidden') return false;
     this.clearCarriedDish();
-    this.group.position.copy(this.spawnPos);
+    // Step immediately out of the archway threshold so the chef sees Sir Barnaby react on frame 1
+    this.group.position.copy(this.spawnPos).lerp(this.stopPos, 0.28);
     this.group.visible = true;
     this.clocheDome.visible = false;
     this.state = 'approaching';
@@ -231,7 +232,7 @@ export class WaiterCharacter {
   update(dt: number): void {
     if (this.state === 'idle_hidden') return;
 
-    const speed = 2.35;
+    const speed = 3.8;
     let moving = false;
 
     if (this.state === 'approaching') {
@@ -254,12 +255,12 @@ export class WaiterCharacter {
       }
     } else if (this.state === 'bowing') {
       this.stateTimer += dt;
-      // Smooth polite bow forward then straighten up
-      const bowPhase = Math.sin(Math.min(1, this.stateTimer / 0.8) * Math.PI);
+      // Snappy polite bow forward then straighten up
+      const bowPhase = Math.sin(Math.min(1, this.stateTimer / 0.4) * Math.PI);
       this.torsoGroup.rotation.x = bowPhase * 0.28;
       this.leftArmPivot.rotation.x = -bowPhase * 0.45;
 
-      if (this.stateTimer >= 0.85) {
+      if (this.stateTimer >= 0.42) {
         this.torsoGroup.rotation.x = 0;
         this.leftArmPivot.rotation.x = 0;
         const result = this.callbacks.onArrivedAtPass();
@@ -283,7 +284,7 @@ export class WaiterCharacter {
       const dist = Math.hypot(dx, dz);
       if (dist > 0.06) {
         moving = true;
-        const step = Math.min(dist, speed * 1.1 * dt);
+        const step = Math.min(dist, speed * 1.05 * dt);
         this.group.position.x += (dx / dist) * step;
         this.group.position.z += (dz / dist) * step;
         this.walkDistance += step;

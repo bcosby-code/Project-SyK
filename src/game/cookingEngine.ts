@@ -328,19 +328,92 @@ export function getRecipeById(id: string): RecipeDef | undefined {
 }
 
 export const INGREDIENT_COOKTOP_HINTS: Record<IngredientId, string> = {
-  mooncap: 'Far Left · Blue Cap',
-  ember_pepper: 'Mid-Left · Red Pod',
-  starlight_berry: 'Center · Violet Berry',
-  whisper_herb: 'Mid-Right · Green Herb',
-  dragon_truffle: 'Far Right · Golden Truffle',
-  phoenix_spice: 'Back-Left · Rare Solar Jar',
-  celestial_dew: 'Back-Right · Rare Aether Vial',
+  mooncap: 'Blue',
+  ember_pepper: 'Red',
+  starlight_berry: 'Violet',
+  whisper_herb: 'Green',
+  dragon_truffle: 'Gold',
+  phoenix_spice: 'Solar Jar',
+  celestial_dew: 'Aether Vial',
 };
 
-const SPELL_DIRECTION_LABELS: Record<SpellId, string> = {
-  ignite: 'Ignis Hearth (Spread hand / Ignis)',
-  stir: 'Arcane Swirl (Point hand / Swirl)',
-  enchant: 'Rune Glaze (Glaze button)',
+export type VRGestureId =
+  | 'pinch'
+  | 'spread'
+  | 'point'
+  | 'open-palm'
+  | 'thumbs-up'
+  | 'thumbs-down'
+  | 'fist';
+
+export interface VRGestureSchematicItem {
+  id: VRGestureId;
+  pose: string;
+  action: string;
+  detail: string;
+  icon: string;
+}
+
+/**
+ * Complete bare-hand VR gesture schematic so controllers are 100% optional.
+ * Every gesture maps directly to an XR Blocks HeuristicGestureRecognizer pose.
+ */
+export const VR_GESTURE_SCHEMATIC: readonly VRGestureSchematicItem[] = [
+  {
+    id: 'pinch',
+    pose: 'PINCH',
+    action: 'Pick / Tap',
+    detail: 'Thumb + index to pick ingredients or press buttons',
+    icon: 'pinch',
+  },
+  {
+    id: 'spread',
+    pose: 'SPREAD',
+    action: 'Ignis Fire',
+    detail: 'Spread all fingers wide to stoke cauldron flames',
+    icon: 'spread',
+  },
+  {
+    id: 'point',
+    pose: 'POINT',
+    action: 'Swirl Stir',
+    detail: 'Point index finger to spin the arcane ladle',
+    icon: 'point',
+  },
+  {
+    id: 'open-palm',
+    pose: 'FLAT PALM',
+    action: 'Rune Glaze',
+    detail: 'Hold flat palm out to enchant cooktop runes',
+    icon: 'palm',
+  },
+  {
+    id: 'thumbs-up',
+    pose: 'THUMBS UP',
+    action: 'Brew Dish',
+    detail: 'Give a thumbs up to plate the cauldron brew',
+    icon: 'thumbs-up',
+  },
+  {
+    id: 'thumbs-down',
+    pose: 'THUMBS DOWN',
+    action: 'Clear Pot',
+    detail: 'Thumbs down to empty the cauldron and restart',
+    icon: 'thumbs-down',
+  },
+  {
+    id: 'fist',
+    pose: 'SAY "HANDS"',
+    action: 'Call Waiter',
+    detail: 'Say "Hands" aloud (or close fist) to summon Sir Barnaby',
+    icon: 'fist',
+  },
+] as const;
+
+const SPELL_GESTURE_STEP: Record<SpellId, { gesture: string; label: string }> = {
+  ignite: { gesture: 'SPREAD', label: 'Ignis Fire' },
+  stir: { gesture: 'POINT', label: 'Swirl Spell' },
+  enchant: { gesture: 'FLAT PALM', label: 'Rune Glaze' },
 };
 
 export interface OrderDirections {
@@ -351,56 +424,51 @@ export interface OrderDirections {
 }
 
 /**
- * Generates step-by-step Order Request Directions exclusively for the currently
- * requested dish, including live completion checkmarks as the player cooks.
+ * Generates concise, high-readability Order Request Directions exclusively for the
+ * currently ordered dish, with inline VR hand gestures and live checkmarks.
  */
 export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirections {
   const order = snapshot.currentOrder;
   const recipe = getRecipeById(order.desiredRecipeId);
   const dishName = recipe ? recipe.name : 'Chef Special';
-  const dishSubtitle = recipe ? recipe.description : 'Prepare a magical medieval dish.';
-  const patronLine = `${order.patronName} (${order.patronTitle})  ·  +${order.bonusCrowns} Cr Bonus`;
+  const dishSubtitle = recipe ? recipe.description : 'Magical medieval dish.';
+  const patronLine = `${order.patronName}  ·  +${order.bonusCrowns} Cr Bonus`;
 
   if (!recipe) {
     return {
       patronLine,
       dishName,
       dishSubtitle,
-      stepsText: '1. Select 2–3 ingredients\n2. Brew Dish\n3. Say "Hands!" to serve',
+      stepsText: '1. PINCH: 2–3 Ingredients\n2. THUMBS UP: Brew Dish\n3. SAY "HANDS": Serve',
     };
   }
 
   const dishMatchesOrder = snapshot.readyDish?.recipeId === recipe.id;
   const lines: string[] = [];
 
-  lines.push('STEP 1 · ADD INGREDIENTS TO CAULDRON');
-  for (const ingId of recipe.required) {
+  const ingParts = recipe.required.map((ingId) => {
     const ing = getIngredientById(ingId);
     const done = dishMatchesOrder || snapshot.selectedIngredients.includes(ingId);
-    const mark = done ? '[✓]' : '[ ]';
-    lines.push(`  ${mark} ${ing.name} (${INGREDIENT_COOKTOP_HINTS[ingId]})`);
-  }
+    return `${done ? '✓' : '○'} ${ing.shortName} (${INGREDIENT_COOKTOP_HINTS[ingId]})`;
+  });
+  lines.push(`1. PINCH:  ${ingParts.join('  +  ')}`);
 
   if (recipe.preferredSpell) {
     const spellDone =
       dishMatchesOrder || snapshot.activeSpells.includes(recipe.preferredSpell);
-    const mark = spellDone ? '[✓]' : '[ ]';
-    lines.push('STEP 2 · CAST BONUS SPELL (+25 Cr)');
-    lines.push(`  ${mark} ${SPELL_DIRECTION_LABELS[recipe.preferredSpell]}`);
+    const spellInfo = SPELL_GESTURE_STEP[recipe.preferredSpell];
+    lines.push(
+      `2. ${spellInfo.gesture}:  ${spellDone ? '✓' : '○'} ${spellInfo.label} (+25 Cr)`,
+    );
   }
 
   const brewStepNum = recipe.preferredSpell ? 3 : 2;
   const serveStepNum = brewStepNum + 1;
 
-  lines.push(`STEP ${brewStepNum} · BREW THE ORDER`);
-  if (dishMatchesOrder) {
-    lines.push(`  [✓] ${dishName} is plated on the pass!`);
-  } else {
-    lines.push('  [ ] Press Brew Dish to plate the order');
-  }
-
-  lines.push(`STEP ${serveStepNum} · CALL WAITER`);
-  lines.push('  [ ] Say "Hands!" aloud to summon Sir Barnaby');
+  lines.push(
+    `${brewStepNum}. THUMBS UP:  ${dishMatchesOrder ? '✓ Plated!' : '○ Brew Dish'}`,
+  );
+  lines.push(`${serveStepNum}. SAY "HANDS":  ○ Summon Waiter`);
 
   return {
     patronLine,
@@ -411,35 +479,15 @@ export function buildOrderDirections(snapshot: CookingStateSnapshot): OrderDirec
 }
 
 /**
- * Parses a speech recognition transcript to check whether the player summoned
- * the waiter by saying "Hands" (or closely related kitchen pass calls).
+ * Strictly parses a speech transcript for the exact word "Hands" only.
+ * Ignores all other words (including "hand", "hans", "waiter", "service", etc.).
  */
-export function parseVoiceCommand(
-  transcript: string,
-): 'call_waiter' | 'cast_ignite' | 'cast_stir' | 'cast_enchant' | null {
+export function parseVoiceCommand(transcript: string): 'call_waiter' | null {
   const normalized = transcript.toLowerCase().replace(/[^a-z0-9\s']/g, ' ').trim();
   if (!normalized) return null;
 
-  // Primary requested voice trigger: "Hands" (plus common Web Speech phonetic variants)
-  if (
-    /\bhands?\b/.test(normalized) ||
-    /\bhans\b/.test(normalized) ||
-    /\bhanz\b/.test(normalized) ||
-    /\bservice\b/.test(normalized) ||
-    /\bwaiter\b/.test(normalized) ||
-    /\bserve\b/.test(normalized) ||
-    /\border\s+up\b/.test(normalized)
-  ) {
+  if (/\bhands\b/.test(normalized)) {
     return 'call_waiter';
-  }
-  if (/\bignis\b|\bignite\b|\bfire\b|\bflame\b/.test(normalized)) {
-    return 'cast_ignite';
-  }
-  if (/\bstir\b|\bswirl\b|\bwhisk\b/.test(normalized)) {
-    return 'cast_stir';
-  }
-  if (/\benchant\b|\bglaze\b|\brune\b/.test(normalized)) {
-    return 'cast_enchant';
   }
   return null;
 }

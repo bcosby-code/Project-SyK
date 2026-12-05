@@ -62,9 +62,21 @@ async function start(): Promise<void> {
   options.enableGestures();
   options.enableReticles();
 
+  if (!options.webxrOptionalFeatures.includes('hand-tracking')) {
+    options.webxrOptionalFeatures.push('hand-tracking');
+  }
+
+  options.gestures.minimumConfidence = 0.38;
+  options.gestures.setGestureEnabled('pinch', true);
   options.gestures.setGestureEnabled('point', true);
   options.gestures.setGestureEnabled('spread', true);
-  options.hands.visualization = true;
+  options.gestures.setGestureEnabled('open-palm', true);
+  options.gestures.setGestureEnabled('thumbs-up', true);
+  options.gestures.setGestureEnabled('thumbs-down', true);
+  options.gestures.setGestureEnabled('fist', true);
+  options.hands.visualization = false;
+  options.hands.visualizeJoints = false;
+  options.hands.visualizeMeshes = false;
 
   // Voice recognition & speech synthesis are managed directly in CookingGameScene
   // with safe interruption handling and automatic no-speech recovery.

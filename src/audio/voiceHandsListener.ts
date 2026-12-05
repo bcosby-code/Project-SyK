@@ -1,6 +1,6 @@
 import { parseVoiceCommand } from '../game/cookingEngine';
 
-export type VoiceCommandType = 'call_waiter' | 'cast_ignite' | 'cast_stir' | 'cast_enchant';
+export type VoiceCommandType = 'call_waiter';
 export type VoiceEngineMode = 'speech-api' | 'mic-vad';
 export type VoiceStatus = 'off' | 'starting' | 'listening' | 'blocked' | 'unsupported';
 
@@ -21,15 +21,16 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 /**
- * Pure, deterministic acoustic detector used when Web Speech API is unavailable
+ * Low-latency acoustic detector used only when Web Speech API is unavailable
  * (e.g. Firefox, Meta Quest Browser, Wolvic, or offline VR browsers).
- * Distinguishes deliberate spoken callouts ("Hands!") from ambient room noise,
- * short clicks/taps (< 120ms), and low-frequency rumbles.
+ * Triggers immediately once crisp vocal energy sustains for 100ms (zero trailing
+ * silence wait!) while rejecting short clicks (< 100ms), room hum, and rumbles.
  */
 export class AcousticHandsDetector {
   private noiseFloor = 0.012;
   private calibratedMs = 0;
   private inSpeech = false;
+  private triggeredInUtterance = false;
   private speechMs = 0;
   private silenceMs = 0;
   private peakSpeechRatio = 0;
@@ -40,6 +41,7 @@ export class AcousticHandsDetector {
     this.noiseFloor = 0.012;
     this.calibratedMs = 0;
     this.inSpeech = false;
+    this.triggeredInUtterance = false;
     this.speechMs = 0;
     this.silenceMs = 0;
     this.peakSpeechRatio = 0;
@@ -49,7 +51,8 @@ export class AcousticHandsDetector {
 
   /**
    * Feeds a single frame of microphone audio metrics.
-   * Returns `'call_waiter'` when a crisp spoken callout completes.
+   * Fires `'call_waiter'` immediately upon crisp vocal onset (>= 100ms) with zero
+   * trailing-silence delay.
    */
   processFrame(rms: number, speechBandRatio: number, dtMs: number): 'call_waiter' | null {
     const dt = Math.max(1, Math.min(dtMs, 250));
@@ -58,25 +61,26 @@ export class AcousticHandsDetector {
       this.cooldownMs = Math.max(0, this.cooldownMs - dt);
     }
 
-    // Initial 320ms ambient floor calibration
-    if (this.calibratedMs < 320) {
+    // Fast 120ms ambient floor calibration
+    if (this.calibratedMs < 120) {
       this.calibratedMs += dt;
       const clampedRms = Math.min(rms, 0.04);
-      this.noiseFloor = this.noiseFloor * 0.8 + clampedRms * 0.2;
+      this.noiseFloor = this.noiseFloor * 0.78 + clampedRms * 0.22;
       return null;
     }
 
-    const onsetThreshold = Math.max(0.026, this.noiseFloor * 2.6);
-    const releaseThreshold = Math.max(0.015, this.noiseFloor * 1.65);
+    const onsetThreshold = Math.max(0.026, this.noiseFloor * 2.5);
+    const releaseThreshold = Math.max(0.015, this.noiseFloor * 1.6);
     const isVocalEnergy = speechBandRatio >= 0.34;
 
     if (!this.inSpeech) {
-      // Gently adapt noise floor only when below onset
+      // Gently adapt noise floor while quiet
       if (rms < onsetThreshold) {
         const clamped = Math.max(0.004, Math.min(rms, 0.045));
         this.noiseFloor = this.noiseFloor * 0.96 + clamped * 0.04;
-      } else if (isVocalEnergy && this.cooldownMs <= 0) {
+      } else if (isVocalEnergy) {
         this.inSpeech = true;
+        this.triggeredInUtterance = false;
         this.speechMs = dt;
         this.silenceMs = 0;
         this.peakSpeechRatio = speechBandRatio;
@@ -96,9 +100,23 @@ export class AcousticHandsDetector {
         this.peakRms = rms;
       }
 
-      // Reject continuous drone/music (> 1800ms nonstop)
+      // Immediate zero-wait trigger as soon as crisp voice sustains >= 100ms
+      if (
+        !this.triggeredInUtterance &&
+        this.cooldownMs <= 0 &&
+        this.speechMs >= 100 &&
+        this.peakSpeechRatio >= 0.42 &&
+        this.peakRms >= onsetThreshold
+      ) {
+        this.triggeredInUtterance = true;
+        this.cooldownMs = 1500;
+        return 'call_waiter';
+      }
+
+      // Reset utterance guard if continuous drone/music lasts > 1800ms
       if (this.speechMs > 1800) {
         this.inSpeech = false;
+        this.triggeredInUtterance = false;
         this.speechMs = 0;
         this.silenceMs = 0;
       }
@@ -106,17 +124,11 @@ export class AcousticHandsDetector {
     }
 
     this.silenceMs += dt;
-    if (this.silenceMs >= 200) {
-      const validDuration = this.speechMs >= 120 && this.speechMs <= 1650;
-      const validVoiceProfile = this.peakSpeechRatio >= 0.42 && this.peakRms >= onsetThreshold;
+    if (this.silenceMs >= 100) {
       this.inSpeech = false;
+      this.triggeredInUtterance = false;
       this.speechMs = 0;
       this.silenceMs = 0;
-
-      if (validDuration && validVoiceProfile && this.cooldownMs <= 0) {
-        this.cooldownMs = 2000;
-        return 'call_waiter';
-      }
     }
 
     return null;
@@ -126,10 +138,9 @@ export class AcousticHandsDetector {
 /**
  * Dual-tier voice command listener built for both desktop and standalone VR headsets:
  * - Tier 1: Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) with
- *   automatic `no-speech` recovery and multi-alternative matching.
- * - Tier 2: Universal Web Audio microphone voice-callout detector (`getUserMedia` +
- *   `AnalyserNode`) whenever Web Speech API is absent or blocked (e.g. Firefox,
- *   Meta Quest Browser, Wolvic, or offline VR headsets).
+ *   instant interim-result matching strictly for the word "Hands" and fast 30ms recovery.
+ * - Tier 2: Universal Web Audio microphone listener (`getUserMedia` + `AnalyserNode`)
+ *   at 60Hz whenever Web Speech API is absent or blocked (e.g. Firefox, Meta Quest, Wolvic).
  */
 export class VoiceHandsListener {
   private readonly callbacks: VoiceListenerCallbacks;
@@ -142,6 +153,7 @@ export class VoiceHandsListener {
   private restartTimer: number | null = null;
   private networkRetries = 0;
   private lastCommandMs = 0;
+  private lastTriggeredResultIdx = -1;
 
   // Tier 2: Web Audio Mic Fallback
   private mediaStream: MediaStream | null = null;
@@ -298,8 +310,9 @@ export class VoiceHandsListener {
       const rec = new SpeechApi();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 3;
+      rec.maxAlternatives = 5;
       rec.lang = 'en-US';
+      this.lastTriggeredResultIdx = -1;
 
       rec.onstart = () => {
         if (this.speechRec !== rec) return;
@@ -307,7 +320,7 @@ export class VoiceHandsListener {
         this.networkRetries = 0;
         this.emitStatus(
           'listening',
-          'Listening! Say "Hands" aloud to summon Sir Barnaby (or Ignis / Swirl / Glaze).',
+          'Listening! Say "Hands" aloud to summon Sir Barnaby immediately.',
           'speech-api',
         );
       };
@@ -315,11 +328,12 @@ export class VoiceHandsListener {
       rec.onresult = (ev: SpeechRecognitionEvent) => {
         if (this.speechRec !== rec) return;
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          if (i <= this.lastTriggeredResultIdx) continue;
           const result = ev.results[i];
           if (!result) continue;
           for (let j = 0; j < result.length; j++) {
             const transcript = result[j]?.transcript ?? '';
-            if (this.handleTranscript(transcript)) {
+            if (this.handleTranscript(transcript, i)) {
               break;
             }
           }
@@ -359,7 +373,7 @@ export class VoiceHandsListener {
       rec.onend = () => {
         if (this.speechRec !== rec) return;
         if (this.desired) {
-          const delayMs = this.networkRetries > 0 ? 1000 : 250;
+          const delayMs = this.networkRetries > 0 ? 500 : 30;
           this.restartTimer = window.setTimeout(() => {
             this.restartTimer = null;
             this.startSpeechApiSession(SpeechApi, false);
@@ -426,7 +440,7 @@ export class VoiceHandsListener {
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.45;
+      analyser.smoothingTimeConstant = 0.15;
       source.connect(analyser);
 
       this.mediaStream = stream;
@@ -438,11 +452,11 @@ export class VoiceHandsListener {
       this.lastPollMs = performance.now();
       this.activeMode = 'mic-vad';
 
-      this.pollTimer = window.setInterval(() => this.pollMicFrame(), 40);
+      this.pollTimer = window.setInterval(() => this.pollMicFrame(), 16);
 
       this.emitStatus(
         'listening',
-        'VR Mic Active! Say "Hands!" clearly aloud to summon Sir Barnaby.',
+        'VR Mic Active! Say "Hands" clearly aloud to summon Sir Barnaby.',
         'mic-vad',
       );
     } catch {
@@ -452,7 +466,7 @@ export class VoiceHandsListener {
         'blocked',
         userInitiated
           ? 'Microphone permission denied — allow mic access or click Say "Hands!".'
-          : 'Tap Voice button in VR or HUD to grant microphone access for "Hands!".',
+          : 'Tap Voice button in VR or HUD to grant microphone access for "Hands".',
       );
     }
   }
@@ -497,23 +511,25 @@ export class VoiceHandsListener {
     const triggered = this.acousticDetector.processFrame(rms, speechBandRatio, dtMs);
     if (triggered === 'call_waiter') {
       const triggerNow = performance.now();
-      if (triggerNow - this.lastCommandMs >= 1600) {
+      if (triggerNow - this.lastCommandMs >= 1400) {
         this.lastCommandMs = triggerNow;
-        this.callbacks.onCommand('call_waiter', 'Hands!', 'mic-vad');
+        this.callbacks.onCommand('call_waiter', 'Hands', 'mic-vad');
       }
     }
   }
 
-  private handleTranscript(transcript: string): boolean {
+  private handleTranscript(transcript: string, resultIdx: number): boolean {
     const cmd = parseVoiceCommand(transcript);
     if (!cmd) return false;
 
     const now = performance.now();
-    if (now - this.lastCommandMs < 1500) {
+    if (now - this.lastCommandMs < 1200) {
+      this.lastTriggeredResultIdx = resultIdx;
       return true;
     }
     this.lastCommandMs = now;
-    this.callbacks.onCommand(cmd, transcript.trim(), 'speech-api');
+    this.lastTriggeredResultIdx = resultIdx;
+    this.callbacks.onCommand(cmd, 'Hands', 'speech-api');
     return true;
   }
 }

@@ -3,12 +3,35 @@ import {
   BASE_INGREDIENTS,
   RARE_INGREDIENTS,
   RECIPES,
+  VR_GESTURE_SCHEMATIC,
   getIngredientById,
   getRecipeById,
   type CookingStateSnapshot,
   type IngredientId,
   type SpellId,
+  type VRGestureId,
 } from '../game/cookingEngine';
+
+function renderGestureSvg(id: VRGestureId): string {
+  const stroke = 'currentColor';
+  switch (id) {
+    case 'pinch':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><circle cx="14" cy="14" r="4" fill="none" stroke="#ffd166" stroke-width="2.2"/><path d="M10 26V17c0-2 2-3 4-3m4 0c2 0 4 1.5 4 4v9M22 17v-5c0-1.5 2.5-1.5 2.5 0v7M24.5 19v-4c0-1.5 2.5-1.5 2.5 0v7c0 5-3.5 9-9 9h-2c-4 0-6-2.5-6-5" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'spread':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M10 21l-4-6m8 3l-2-10m6 9V6m4 11l3-9m0 12l5-5M11 22c0 5.5 3.5 9 8 9s8-3.5 8-9v-2H11v2z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'point':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M16 18V6a2 2 0 0 1 4 0v12m0 0a2 2 0 0 1 4 0v3m0-1a2 2 0 0 1 4 0v5c0 5-3.5 8-9 8h-2c-4.5 0-7-3-7-7v-5a2 2 0 0 1 4 0v2" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'open-palm':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M12 18V9a1.8 1.8 0 0 1 3.6 0v8M15.6 17V7a1.8 1.8 0 0 1 3.6 0v10M19.2 17V8a1.8 1.8 0 0 1 3.6 0v9M22.8 17v-6a1.8 1.8 0 0 1 3.6 0v13c0 5-3.5 8-8.4 8h-1.2c-4.5 0-7.8-3.2-7.8-8v-5a2 2 0 0 1 3-1.6" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'thumbs-up':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M14 16l3-9a2.5 2.5 0 0 1 4.5 1.5L20.5 14H27a2.5 2.5 0 0 1 2.4 3.1l-2 9A2.8 2.8 0 0 1 24.7 28H14V16zM8 16h6v12H8z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'thumbs-down':
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><path d="M14 20l3 9a2.5 2.5 0 0 0 4.5-1.5L20.5 22H27a2.5 2.5 0 0 0 2.4-3.1l-2-9A2.8 2.8 0 0 0 24.7 8H14v12zM8 8h6v12H8z" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case 'fist':
+    default:
+      return `<svg viewBox="0 0 36 36" class="gesture-svg" aria-hidden="true"><rect x="9" y="13" width="18" height="15" rx="6" fill="none" stroke="${stroke}" stroke-width="2"/><path d="M13 13v5m4-5v5m4-5v5m-10 2h9" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round"/></svg>`;
+  }
+}
 
 export type MicStatus = 'off' | 'starting' | 'listening' | 'blocked' | 'unsupported';
 
@@ -321,28 +344,40 @@ export class HudOverlay {
 
         <div class="grimoire-body">
           <section class="grimoire-section">
-            <h3>1. Gesture Cooking & Calling "Hands!"</h3>
-            <ul class="grimoire-list">
-              <li><strong>Pick Whimsical Ingredients:</strong> Point, pinch, touch, or click any of the 5 luminous ingredients arranged on the carved stone cooktop to drop 2–3 into the cauldron.</li>
-              <li><strong>Pan Vision Up & Down:</strong> Tilt your VR headset freely to gaze up at the wrought-iron candle chandelier & copper pots, or down into the crackling hearth embers. On desktop, press <strong>Arrow Up / Arrow Down</strong> or use the <strong>Look ↑ / Look ↓</strong> controls.</li>
-              <li><strong>Summon Sir Barnaby ("Hands!"):</strong> Once a plated magical dish gleams on the stone pass, say <strong>"Hands"</strong> aloud (with Voice enabled) or click <strong>Say "Hands!"</strong> (key <strong>H</strong>). Your medieval waiter will stride out from the dining hall, bow, and serve the feast!</li>
-            </ul>
+            <h3>1. VR Hand Gesture Schematic (Controllers Optional)</h3>
+            <p class="grimoire-lead">Play the entire kitchen bare-handed in VR — no controllers required. Tilt your headset up and down freely, and say strictly <strong>"Hands"</strong> aloud to summon Sir Barnaby instantaneously.</p>
+            <div class="gesture-schematic-grid">
+              ${VR_GESTURE_SCHEMATIC.map(
+                (item) => `
+                <div class="gesture-card">
+                  <div class="gesture-card-top">
+                    ${renderGestureSvg(item.id)}
+                    <div>
+                      <div class="gesture-pose">${item.pose}</div>
+                      <div class="gesture-action">${item.action}</div>
+                    </div>
+                  </div>
+                  <p class="gesture-detail">${item.detail}</p>
+                </div>
+              `,
+              ).join('')}
+            </div>
           </section>
 
           <section class="grimoire-section">
             <h3>2. Mastering Spell-Based Cooking</h3>
             <div class="spell-grid">
               <div class="spell-card">
-                <strong>Ignis Hearth (Spread Hand / Ignis)</strong>
-                <p>Stoke the hearth beneath the stone cooktop from <em>Warm</em> → <em>Golden Simmer (+15%)</em> → <em>Dragonfire (+35% potency)</em>. Pair with Ember Pepper to awaken rare solar magic.</p>
+                <strong>Ignis Hearth (SPREAD Hand)</strong>
+                <p>Raises flame: <em>Warm</em> → <em>Simmer (+15%)</em> → <em>Dragonfire (+35%)</em>. Pair with Ember Pepper to unlock Phoenix Spice.</p>
               </div>
               <div class="spell-card">
-                <strong>Arcane Swirl (Point Hand / Swirl)</strong>
-                <p>Spin the brass ladle in mid-air up to 3 resonance tiers (+18% potency per stack) to harmonize delicate lunar and verdant broths.</p>
+                <strong>Arcane Swirl (POINT Hand)</strong>
+                <p>Spins the brass ladle up to 3 resonance stacks (+18% potency each).</p>
               </div>
               <div class="spell-card">
-                <strong>Rune Glaze (Pinch Spell / Glaze)</strong>
-                <p>Illuminate the cooktop rune circle (+30% potency) and seal ethereal aromas for maximum Gold Crowns on royal orders.</p>
+                <strong>Rune Glaze (FLAT PALM)</strong>
+                <p>Illuminates cooktop runes (+30% potency) for maximum Gold Crowns.</p>
               </div>
             </div>
           </section>

@@ -11,13 +11,17 @@ import {
 import {
   ALL_INGREDIENTS,
   CookingEngine,
+  VR_GESTURE_SCHEMATIC,
   buildOrderDirections,
   clampPitchAngle,
   getIngredientById,
   type IngredientId,
   type SpellId,
+  type VRGestureId,
 } from '../game/cookingEngine';
 import { HudOverlay } from '../ui/HudOverlay';
+import { RealHandTracker, type HandTrackingStatus } from '../xr/RealHandTracker';
+import type { HandSide } from '../xr/handGestureClassifier';
 import { WhimsicalIngredientActor, buildPlatedDishMesh } from './IngredientBuilder';
 import { MagicParticles } from './MagicParticles';
 import { buildMedievalKitchen, type KitchenHandles } from './MedievalKitchen';
@@ -75,6 +79,7 @@ export class CookingGameScene extends xb.Script {
 
   // Right-flank VR Kitchen Controls & Clickable Voice Card
   private vrControlsCard!: xb.UICard;
+  private vrHandsStatusText!: xb.UIText;
   private vrStatusText!: xb.UIText;
   private spatialVoiceBtn!: xb.UIButton;
   private spatialBrewBtn!: xb.UIButton;
@@ -82,6 +87,15 @@ export class CookingGameScene extends xb.Script {
   private spatialGuideBtn!: xb.UIButton;
   private guideCard!: xb.UICard;
   private guideRareText!: xb.UIText;
+
+  // Direct WebXR Real-Hand Registration & Calibrated Gesture Pipeline
+  private realHandTracker!: RealHandTracker;
+  private lastHandStatusKey = '';
+  private readonly touchedIngredientLatch: Record<HandSide, IngredientId | null> = {
+    left: null,
+    right: null,
+  };
+  private readonly rayToIng = new THREE.Vector3();
 
   // Vision Panning State (VR headset tracks natively; desktop simulator pans smoothly up/down & left/right)
   private targetPitch = -0.14;
@@ -94,7 +108,7 @@ export class CookingGameScene extends xb.Script {
   private lastDragX = 0;
   private lastDragY = 0;
 
-  // Dual-tier VR + Desktop Voice Command Listener ("Hands!")
+  // Dual-tier VR + Desktop Voice Command Listener ("Hands")
   private voiceListener!: VoiceHandsListener;
   private elapsed = 0;
   private sessionActive = false;
@@ -112,16 +126,11 @@ export class CookingGameScene extends xb.Script {
     this.heldKeys.clear();
     this.draggingLook = false;
   };
-  private readonly onGestureStart = (event: { detail?: { name?: string } }) => {
-    const name = event.detail?.name;
-    if (!name || this.gestureCooldown > 0) return;
-    if (name === 'point') {
-      this.gestureCooldown = 1.2;
-      this.handleCastSpell('stir');
-    } else if (name === 'spread') {
-      this.gestureCooldown = 1.2;
-      this.handleCastSpell('ignite');
-    }
+  private readonly onGestureStart = (event: { detail?: { name?: string; hand?: string } }) => {
+    const name = event.detail?.name as VRGestureId | undefined;
+    if (!name || name === 'pinch') return;
+    const side: HandSide = event.detail?.hand === 'left' ? 'left' : 'right';
+    this.triggerHandGesture(name, side);
   };
 
   init(): void {
@@ -212,6 +221,15 @@ export class CookingGameScene extends xb.Script {
     );
     this.add(this.waiter.group);
 
+    // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands
+    this.realHandTracker = new RealHandTracker({
+      onGestureTriggered: (side, gesture) => this.triggerHandGesture(gesture, side),
+      onPinchAction: (side, pinchPoint, aimOrigin, aimDir) =>
+        this.handleRealHandPinch(side, pinchPoint, aimOrigin, aimDir),
+      onIndexTouch: (side, tipPos) => this.handleRealHandTouch(side, tipPos),
+    });
+    this.add(this.realHandTracker.group);
+
     // Build XR Blocks World-Space Spatial UI Cards
     this.buildSpatialUI();
 
@@ -250,42 +268,138 @@ export class CookingGameScene extends xb.Script {
   }
 
   private buildSpatialUI(): void {
-    // 1. Enlarged Left-Flank Floating Window — Order Request Directions ONLY for the current ordered food
+    // 1. Enlarged Left-Flank Floating Window — Streamlined Order Request Directions + VR Hand Gesture Schematic
+    // Uses larger pixelSize (0.00145) + bold/heavy typography for crisp, effortless legibility in VR.
     this.orderDishTitleText = new xb.UIText({
       text: 'Astral Mooncap Bisque',
       style: {
-        fontSize: 30,
+        fontSize: 38,
         fontWeight: 'bold',
-        lineHeight: 1.2,
-        color: '#fff4d6',
+        lineHeight: 1.15,
+        color: '#fff8e7',
         textAlign: 'left',
       },
     });
 
     this.orderPatronText = new xb.UIText({
-      text: 'Lady Isolde (Court Astronomer)  ·  +45 Cr Bonus',
+      text: 'Lady Isolde  ·  +45 Cr Bonus',
       style: {
-        fontSize: 19,
-        lineHeight: 1.3,
-        color: '#f5d08a',
+        fontSize: 23,
+        fontWeight: 'bold',
+        lineHeight: 1.25,
+        color: '#f5cc78',
         textAlign: 'left',
       },
     });
 
     this.orderDirectionsText = new xb.UIText({
-      text: 'STEP 1 · ADD INGREDIENTS TO CAULDRON',
+      text: '1. PINCH:  ○ Mooncap (Blue)  +  ○ Starberry (Violet)',
       style: {
-        fontSize: 21,
-        lineHeight: 1.44,
-        color: '#f7eee2',
+        fontSize: 25,
+        fontWeight: 'bold',
+        lineHeight: 1.5,
+        color: '#ffffff',
         textAlign: 'left',
         whiteSpace: 'pre-line',
         width: '100%',
       },
     });
 
+    // Build compact 2-column VR Hand Gesture Schematic tiles (controllers optional!)
+    const gestureTiles = VR_GESTURE_SCHEMATIC.slice(0, 6);
+    const gestureRows: xb.UIPanel[] = [];
+    for (let i = 0; i < gestureTiles.length; i += 2) {
+      const left = gestureTiles[i];
+      const right = gestureTiles[i + 1];
+      const rowChildren = [left, right]
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map(
+          (item) =>
+            new xb.UIPanel({
+              style: {
+                flexGrow: 1,
+                flexBasis: 0,
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                paddingTop: 8,
+                paddingBottom: 8,
+                paddingLeft: 12,
+                paddingRight: 12,
+                borderRadius: 10,
+                backgroundColor: 'rgba(48, 34, 24, 0.92)',
+                borderColor: 'rgba(217, 164, 65, 0.45)',
+                borderWidth: 1.5,
+              },
+              children: [
+                new xb.UIText({
+                  text: item.pose,
+                  style: {
+                    fontSize: 19,
+                    fontWeight: 'bold',
+                    color: '#ffd166',
+                    textAlign: 'left',
+                  },
+                }),
+                new xb.UIText({
+                  text: item.action,
+                  style: {
+                    fontSize: 19,
+                    fontWeight: 'bold',
+                    color: '#ffffff',
+                    textAlign: 'right',
+                  },
+                }),
+              ],
+            }),
+        );
+
+      gestureRows.push(
+        new xb.UIPanel({
+          style: { width: '100%', flexDirection: 'row', gap: 10 },
+          children: rowChildren,
+        }),
+      );
+    }
+
+    const gestureSchematicBox = new xb.UIPanel({
+      style: {
+        width: '100%',
+        flexDirection: 'column',
+        gap: 8,
+        padding: 14,
+        borderRadius: 14,
+        backgroundColor: 'rgba(28, 20, 15, 0.94)',
+        borderColor: 'rgba(217, 164, 65, 0.55)',
+        borderWidth: 1.5,
+      },
+      children: [
+        new xb.UIText({
+          text: 'VR HAND GESTURES (NO CONTROLLERS NEEDED)',
+          style: {
+            fontSize: 18,
+            fontWeight: 'bold',
+            color: '#f5cc78',
+            textAlign: 'left',
+          },
+        }),
+        ...gestureRows,
+        new xb.UIText({
+          text: 'SAY "HANDS" (or FIST)  →  Summon Sir Barnaby',
+          style: {
+            fontSize: 20,
+            fontWeight: 'bold',
+            color: '#93f5c8',
+            textAlign: 'center',
+            width: '100%',
+          },
+        }),
+      ],
+    });
+
     this.orderCard = new xb.UICard({
-      size: { width: 0.94, height: 'auto' },
+      size: { width: 1.06, height: 'auto' },
+      pixelSize: 0.00145,
       manipulation: true,
       edge: true,
       style: {
@@ -293,18 +407,18 @@ export class CookingGameScene extends xb.Script {
         alignItems: 'flex-start',
         gap: 12,
         padding: 22,
-        backgroundColor: 'rgba(20, 14, 11, 0.96)',
-        borderColor: '#d9a441',
-        borderWidth: 2,
+        backgroundColor: 'rgba(18, 12, 10, 0.97)',
+        borderColor: '#e2b14c',
+        borderWidth: 2.5,
         borderRadius: 20,
       },
       children: [
         new xb.UIText({
-          text: 'ORDER REQUEST DIRECTIONS',
+          text: 'CURRENT ORDER DIRECTIONS',
           style: {
-            fontSize: 17,
+            fontSize: 19,
             fontWeight: 'bold',
-            color: '#e6b85c',
+            color: '#e8b95b',
             textAlign: 'left',
           },
         }),
@@ -315,17 +429,18 @@ export class CookingGameScene extends xb.Script {
             width: '100%',
             padding: 16,
             borderRadius: 14,
-            backgroundColor: 'rgba(34, 24, 18, 0.9)',
-            borderColor: 'rgba(217, 164, 65, 0.45)',
-            borderWidth: 1,
+            backgroundColor: 'rgba(36, 25, 19, 0.94)',
+            borderColor: 'rgba(226, 177, 76, 0.55)',
+            borderWidth: 1.5,
           },
           children: [this.orderDirectionsText],
         }),
+        gestureSchematicBox,
       ],
     });
     this.orderCard.name = 'Order Request Directions Card';
-    this.orderCard.position.set(-1.02, 1.54, -1.1);
-    this.orderCard.rotation.y = 0.3;
+    this.orderCard.position.set(-1.04, 1.52, -1.12);
+    this.orderCard.rotation.y = 0.28;
     this.add(this.orderCard);
 
     // 2. Right-Flank VR Kitchen Controls & Clickable Voice "Hands" Card
@@ -398,33 +513,62 @@ export class CookingGameScene extends xb.Script {
       onClick: () => this.toggleGuide(),
     });
 
-    this.vrStatusText = new xb.UIText({
-      text: 'Say "Hands!" aloud or pinch Voice above.',
+    this.vrHandsStatusText = new xb.UIText({
+      text: 'HANDS: Raise bare hands in VR',
       style: {
-        fontSize: 16,
-        lineHeight: 1.32,
-        color: '#e5d4be',
+        fontSize: 20,
+        fontWeight: 'bold',
+        lineHeight: 1.3,
+        color: '#fde68a',
         textAlign: 'center',
+        width: '100%',
+      },
+    });
+
+    this.vrStatusText = new xb.UIText({
+      text: 'Say "Hands" aloud or pinch Voice above.',
+      style: {
+        fontSize: 17,
+        fontWeight: 'bold',
+        lineHeight: 1.32,
+        color: '#f1e4d1',
+        textAlign: 'center',
+        width: '100%',
       },
     });
 
     this.vrControlsCard = new xb.UICard({
-      size: { width: 0.68, height: 'auto' },
+      size: { width: 0.8, height: 'auto' },
+      pixelSize: 0.00135,
       manipulation: true,
       edge: true,
       style: {
         flexDirection: 'column',
         gap: 10,
-        padding: 16,
-        backgroundColor: 'rgba(22, 16, 13, 0.95)',
-        borderColor: '#b9893d',
-        borderWidth: 1.5,
+        padding: 18,
+        backgroundColor: 'rgba(18, 12, 10, 0.96)',
+        borderColor: '#e2b14c',
+        borderWidth: 2,
         borderRadius: 18,
       },
       children: [
         new xb.UIText({
           text: 'KITCHEN & VOICE',
-          style: { fontSize: 19, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center' },
+          style: { fontSize: 21, fontWeight: 'bold', color: '#f7d68d', textAlign: 'center', width: '100%' },
+        }),
+        new xb.UIPanel({
+          style: {
+            width: '100%',
+            paddingTop: 8,
+            paddingBottom: 8,
+            paddingLeft: 12,
+            paddingRight: 12,
+            borderRadius: 10,
+            backgroundColor: 'rgba(38, 28, 20, 0.94)',
+            borderColor: 'rgba(226, 177, 76, 0.55)',
+            borderWidth: 1.5,
+          },
+          children: [this.vrHandsStatusText],
         }),
         this.spatialVoiceBtn,
         new xb.UIPanel({
@@ -476,16 +620,18 @@ export class CookingGameScene extends xb.Script {
       style: { flexGrow: 1, flexBasis: 0, minHeight: 240, gap: 14 },
       children: [
         new xb.UIText({
-          text: 'GESTURE COOKING & "HANDS!"\nPoint, pinch, or touch any of the 5 whimsical ingredients on the stone cooktop to add 2–3 to the cauldron. Tilt your VR headset up/down to admire the chandelier & hearth. Tap Voice in VR and say "Hands!" aloud to summon Sir Barnaby!',
-          style: { fontSize: 17, lineHeight: 1.4, color: '#f4ece1', whiteSpace: 'pre-line' },
-        }),
-        new xb.UIText({
-          text: 'MASTERING SPELL-BASED COOKING\n• Ignis Hearth (Spread hand): Raises fire to Simmer (+15%) and Dragonfire (+35%).\n• Arcane Swirl (Point hand): Stacks 3× swirl resonance (+18% each).\n• Rune Glaze: Illuminates cooktop runes (+30% potency).',
-          style: { fontSize: 17, lineHeight: 1.4, color: '#bae6fd', whiteSpace: 'pre-line' },
+          text: 'VR HAND GESTURE SCHEMATIC (CONTROLLERS OPTIONAL)\n• PINCH: Pick ingredients or tap VR buttons\n• SPREAD: Ignis Fire (+15% / +35%)\n• POINT: Arcane Swirl (3× +18%)\n• FLAT PALM: Rune Glaze (+30%)\n• THUMBS UP: Brew Dish  |  THUMBS DOWN: Clear\n• SAY "HANDS" (or FIST): Summon Sir Barnaby immediately',
+          style: {
+            fontSize: 20,
+            fontWeight: 'bold',
+            lineHeight: 1.45,
+            color: '#ffffff',
+            whiteSpace: 'pre-line',
+          },
         }),
         new xb.UIText({
           text: 'UNLOCKING RARE INGREDIENTS',
-          style: { fontSize: 19, fontWeight: 'bold', color: '#f7d68d' },
+          style: { fontSize: 21, fontWeight: 'bold', color: '#f7d68d' },
         }),
         this.guideRareText,
       ],
@@ -555,6 +701,137 @@ export class CookingGameScene extends xb.Script {
     this.syncUI();
   }
 
+  private triggerHandGesture(gesture: VRGestureId, side: HandSide): void {
+    if (this.gestureCooldown > 0) return;
+    const handTag = side === 'left' ? 'Left Hand' : 'Right Hand';
+    if (gesture === 'spread') {
+      this.gestureCooldown = 0.85;
+      this.showStatusBanner(`${handTag}: SPREAD — Casting Ignis Fire!`, 2400);
+      this.handleCastSpell('ignite');
+    } else if (gesture === 'point') {
+      this.gestureCooldown = 0.85;
+      this.showStatusBanner(`${handTag}: POINT — Casting Arcane Swirl!`, 2400);
+      this.handleCastSpell('stir');
+    } else if (gesture === 'open-palm') {
+      this.gestureCooldown = 0.85;
+      this.showStatusBanner(`${handTag}: FLAT PALM — Casting Rune Glaze!`, 2400);
+      this.handleCastSpell('enchant');
+    } else if (gesture === 'thumbs-up') {
+      this.gestureCooldown = 1.05;
+      this.showStatusBanner(`${handTag}: THUMBS UP — Brewing Dish!`, 2400);
+      this.handleBrew();
+    } else if (gesture === 'thumbs-down') {
+      this.gestureCooldown = 1.05;
+      this.showStatusBanner(`${handTag}: THUMBS DOWN — Cauldron Cleared!`, 2400);
+      this.handleClearCauldron();
+    } else if (gesture === 'fist') {
+      this.gestureCooldown = 1.15;
+      this.handleCallWaiter('gesture');
+    }
+  }
+
+  private handleRealHandPinch(
+    side: HandSide,
+    pinchPoint: THREE.Vector3,
+    aimOrigin: THREE.Vector3,
+    aimDir: THREE.Vector3,
+  ): void {
+    // 1. Direct proximity pinch on any cooktop ingredient (within 15cm)
+    let bestId: IngredientId | null = null;
+    let bestDist = 0.15;
+    for (const def of ALL_INGREDIENTS) {
+      if (!this.engine.isIngredientUnlocked(def.id)) continue;
+      const pos = INGREDIENT_POSITIONS[def.id];
+      const d = pinchPoint.distanceTo(pos);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = def.id;
+      }
+    }
+
+    // 2. Seated/arm's-length pinch: test hand aim ray against ingredient hit spheres
+    if (!bestId) {
+      let bestRayScore = 0.14;
+      for (const def of ALL_INGREDIENTS) {
+        if (!this.engine.isIngredientUnlocked(def.id)) continue;
+        const pos = INGREDIENT_POSITIONS[def.id];
+        this.rayToIng.subVectors(pos, aimOrigin);
+        const along = this.rayToIng.dot(aimDir);
+        if (along < 0.08 || along > 2.4) continue;
+        const perpSq = this.rayToIng.lengthSq() - along * along;
+        const perp = Math.sqrt(Math.max(0, perpSq));
+        if (perp < bestRayScore) {
+          bestRayScore = perp;
+          bestId = def.id;
+        }
+      }
+    }
+
+    if (bestId) {
+      const handTag = side === 'left' ? 'Left' : 'Right';
+      this.showStatusBanner(`${handTag} Pinch — ${getIngredientById(bestId).shortName}!`, 1800);
+      this.handleSelectIngredient(bestId);
+    }
+  }
+
+  private handleRealHandTouch(side: HandSide, tipPos: THREE.Vector3): void {
+    const latched = this.touchedIngredientLatch[side];
+    if (latched) {
+      // Release touch latch once fingertip moves >16cm away from latched ingredient
+      if (tipPos.distanceTo(INGREDIENT_POSITIONS[latched]) > 0.16) {
+        this.touchedIngredientLatch[side] = null;
+      }
+      return;
+    }
+
+    for (const def of ALL_INGREDIENTS) {
+      if (!this.engine.isIngredientUnlocked(def.id)) continue;
+      const pos = INGREDIENT_POSITIONS[def.id];
+      if (tipPos.distanceTo(pos) <= 0.11) {
+        this.touchedIngredientLatch[side] = def.id;
+        this.handleSelectIngredient(def.id);
+        return;
+      }
+    }
+  }
+
+  private updateHandTrackingReadout(handStatus: HandTrackingStatus): void {
+    const poseLabel = (p: VRGestureId | null): string => {
+      if (!p) return 'Open';
+      switch (p) {
+        case 'open-palm':
+          return 'FLAT PALM';
+        case 'thumbs-up':
+          return 'THUMBS UP';
+        case 'thumbs-down':
+          return 'THUMBS DOWN';
+        default:
+          return p.toUpperCase();
+      }
+    };
+
+    const key = `${handStatus.leftTracked}|${handStatus.rightTracked}|${handStatus.leftPose ?? ''}|${handStatus.rightPose ?? ''}`;
+    if (key === this.lastHandStatusKey) return;
+    this.lastHandStatusKey = key;
+
+    const trackedList: string[] = [];
+    if (handStatus.leftTracked) trackedList.push('L ✓');
+    if (handStatus.rightTracked) trackedList.push('R ✓');
+
+    const activePose = handStatus.rightPose ?? handStatus.leftPose;
+    if (trackedList.length > 0) {
+      const poseText = activePose ? `  ·  ${poseLabel(activePose)}` : '  ·  Ready';
+      this.vrHandsStatusText.text = `HANDS: ${trackedList.join('  ')}${poseText}`;
+      this.vrHandsStatusText.style.color = '#6ee7b7';
+    } else {
+      this.vrHandsStatusText.text = 'HANDS: Raise bare hands in VR';
+      this.vrHandsStatusText.style.color = '#fde68a';
+    }
+
+    document.body.dataset.handsTracked = trackedList.length > 0 ? trackedList.join(',') : 'none';
+    document.body.dataset.handPose = activePose ?? 'none';
+  }
+
   private handleSelectIngredient(id: IngredientId): void {
     this.hud.clearTransientStatus();
     const res = this.engine.selectIngredient(id);
@@ -611,7 +888,10 @@ export class CookingGameScene extends xb.Script {
     this.syncUI();
   }
 
-  private handleCallWaiter(source: 'voice' | 'button' | 'spatial' | 'key', heardPhrase?: string): void {
+  private handleCallWaiter(
+    source: 'voice' | 'button' | 'spatial' | 'key' | 'gesture',
+    heardPhrase?: string,
+  ): void {
     if (this.waiter.isBusy()) {
       this.showStatusBanner('Sir Barnaby is already hurrying to the serving pass!');
       return;
@@ -622,7 +902,11 @@ export class CookingGameScene extends xb.Script {
 
     const hasDish = Boolean(this.engine.getSnapshot().readyDish);
     const prefix =
-      source === 'voice' && heardPhrase ? `Heard "${heardPhrase}" — ` : 'Chef called "Hands!" — ';
+      source === 'voice' && heardPhrase
+        ? `Heard "${heardPhrase}" — `
+        : source === 'gesture'
+          ? 'Gesture: FIST — '
+          : 'Chef called "Hands" — ';
     if (hasDish) {
       this.showStatusBanner(`${prefix}Sir Barnaby is coming to serve your dish!`);
       this.speakTavernLine('Hands! Right away, Chef!');
@@ -787,15 +1071,6 @@ export class CookingGameScene extends xb.Script {
   ): void {
     if (cmd === 'call_waiter') {
       this.handleCallWaiter('voice', heardPhrase);
-    } else if (cmd === 'cast_ignite') {
-      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Ignis Hearth!`, 3000);
-      this.handleCastSpell('ignite');
-    } else if (cmd === 'cast_stir') {
-      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Arcane Swirl!`, 3000);
-      this.handleCastSpell('stir');
-    } else if (cmd === 'cast_enchant') {
-      this.showStatusBanner(`Heard "${heardPhrase}" — Casting Rune Glaze!`, 3000);
-      this.handleCastSpell('enchant');
     }
   }
 
@@ -1047,6 +1322,12 @@ export class CookingGameScene extends xb.Script {
       this.platedDishMesh.rotation.y += dt * 0.55;
     }
 
+    // Update Direct WebXR Real-Hand Registration, 3D Articulated Hands & Gesture Classifier
+    if (this.realHandTracker) {
+      const handStatus = this.realHandTracker.update(dt);
+      this.updateHandTrackingReadout(handStatus);
+    }
+
     // Update Sir Barnaby the Waiter
     this.waiter.update(dt);
 
@@ -1061,6 +1342,7 @@ export class CookingGameScene extends xb.Script {
 
   dispose(): void {
     this.voiceListener?.dispose();
+    this.realHandTracker?.dispose();
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('pointerdown', this.onPointerDownLook);
