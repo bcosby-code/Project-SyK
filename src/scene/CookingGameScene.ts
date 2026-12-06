@@ -150,18 +150,11 @@ export class CookingGameScene extends xb.Script {
   private guideCard!: xb.UICard;
   private guideRareText!: xb.UIText;
 
-  // Direct WebXR Real-Hand Registration & Pinch-Only Pipeline
+  // Direct WebXR Real-Hand Registration & 1-At-A-Time Pinch + Neutral Rest Pipeline
   private realHandTracker!: RealHandTracker;
   private gestureTutorial!: HandGestureTutorial;
   private tutorialActive = false;
   private lastHandStatusKey = '';
-  private readonly touchedTargetLatch: Record<
-    HandSide,
-    { kind: 'ingredient'; id: IngredientId } | { kind: 'station'; id: PinchStationId } | null
-  > = {
-    left: null,
-    right: null,
-  };
   private readonly rayToTarget = new THREE.Vector3();
 
   // Vision Panning State (VR headset tracks natively; desktop simulator pans smoothly up/down & left/right)
@@ -264,14 +257,20 @@ export class CookingGameScene extends xb.Script {
     // Build 5 Base Whimsical Ingredients + 2 Rare Unlockable Ingredients on the Stone Cooktop
     for (const def of ALL_INGREDIENTS) {
       const pos = INGREDIENT_POSITIONS[def.id];
-      const actor = new WhimsicalIngredientActor(def, pos, (id) => this.handleSelectIngredient(id));
+      const actor = new WhimsicalIngredientActor(def, pos, (id) => {
+        if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+        this.handleSelectIngredient(id);
+      });
       this.ingredientActors.set(def.id, actor);
       this.add(actor);
     }
 
     // Build Pinch-Activated 3D Cooktop Runes (Ignis, Swirl, Glaze, Clear), Brew Cauldron & Service Bell
     for (const cfg of PINCH_STATION_CONFIGS) {
-      const station = new PinchStationActor(cfg, (id) => this.handlePinchStation(id));
+      const station = new PinchStationActor(cfg, (id) => {
+        if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+        this.handlePinchStation(id);
+      });
       this.pinchStations.set(cfg.id, station);
       this.add(station);
     }
@@ -290,11 +289,10 @@ export class CookingGameScene extends xb.Script {
     );
     this.add(this.waiter.group);
 
-    // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands (Pinch-Only!)
+    // Build Direct WebXR Real-Hand Tracker & Articulated Alchemist Hands (1-At-A-Time Pinch + Neutral Rest!)
     this.realHandTracker = new RealHandTracker({
       onPinchAction: (side, pinchPoint, aimOrigin, aimDir) =>
         this.handleRealHandPinch(side, pinchPoint, aimOrigin, aimDir),
-      onIndexTouch: (side, tipPos) => this.handleRealHandTouch(side, tipPos),
     });
     this.add(this.realHandTracker.group);
 
@@ -563,7 +561,10 @@ export class CookingGameScene extends xb.Script {
         color: '#1a110b',
         ':hover': { backgroundColor: '#d19234' },
       },
-      onClick: () => this.handleBrew(),
+      onClick: () => {
+        if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+        this.handleBrew();
+      },
     });
 
     this.spatialWaiterBtn = new xb.UIButton({
@@ -576,7 +577,10 @@ export class CookingGameScene extends xb.Script {
         borderColor: '#e2909b',
         ':hover': { backgroundColor: '#9b2b3b' },
       },
-      onClick: () => this.handleCallWaiter('spatial'),
+      onClick: () => {
+        if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+        this.handleCallWaiter('spatial');
+      },
     });
 
     this.spatialGuideBtn = new xb.UIButton({
@@ -587,7 +591,7 @@ export class CookingGameScene extends xb.Script {
     });
 
     this.vrHandsStatusText = new xb.UIText({
-      text: 'HANDS: Raise bare hands in VR',
+      text: 'HANDS: Neutral Rest (Pinch 1 item at a time)',
       style: {
         fontSize: 20,
         fontWeight: 'bold',
@@ -650,17 +654,26 @@ export class CookingGameScene extends xb.Script {
             new xb.UIButton({
               label: 'Ignis',
               style: darkBtnStyle,
-              onClick: () => this.handleCastSpell('ignite'),
+              onClick: () => {
+                if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+                this.handleCastSpell('ignite');
+              },
             }),
             new xb.UIButton({
               label: 'Swirl',
               style: darkBtnStyle,
-              onClick: () => this.handleCastSpell('stir'),
+              onClick: () => {
+                if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+                this.handleCastSpell('stir');
+              },
             }),
             new xb.UIButton({
               label: 'Glaze',
               style: darkBtnStyle,
-              onClick: () => this.handleCastSpell('enchant'),
+              onClick: () => {
+                if (!this.realHandTracker?.tryAcquireSingleAction()) return;
+                this.handleCastSpell('enchant');
+              },
             }),
           ],
         }),
@@ -885,43 +898,14 @@ export class CookingGameScene extends xb.Script {
     }
   }
 
-  private handleRealHandTouch(side: HandSide, tipPos: THREE.Vector3): void {
-    if (this.tutorialActive) return;
-    const latched = this.touchedTargetLatch[side];
-    if (latched) {
-      const targetPos =
-        latched.kind === 'ingredient'
-          ? INGREDIENT_POSITIONS[latched.id]
-          : this.pinchStations.get(latched.id)?.hitCenterWorld;
-      if (!targetPos || tipPos.distanceTo(targetPos) > 0.17) {
-        this.touchedTargetLatch[side] = null;
-      }
-      return;
-    }
-
-    for (const def of ALL_INGREDIENTS) {
-      if (!this.engine.isIngredientUnlocked(def.id)) continue;
-      if (tipPos.distanceTo(INGREDIENT_POSITIONS[def.id]) <= 0.11) {
-        this.touchedTargetLatch[side] = { kind: 'ingredient', id: def.id };
-        this.handleSelectIngredient(def.id);
-        return;
-      }
-    }
-
-    for (const station of this.pinchStations.values()) {
-      const touchDist = station.stationId === 'brew' ? 0.18 : 0.11;
-      if (tipPos.distanceTo(station.hitCenterWorld) <= touchDist) {
-        this.touchedTargetLatch[side] = { kind: 'station', id: station.stationId };
-        this.handlePinchStation(station.stationId);
-        return;
-      }
-    }
-  }
-
   private updateHandTrackingReadout(handStatus: HandTrackingStatus): void {
-    const poseLabel = (p: VRGestureId | null): string => (p === 'pinch' ? 'PINCH' : 'Ready');
+    const stateTag = handStatus.rightPose || handStatus.leftPose
+      ? 'PINCH (1-Hand Lock)'
+      : handStatus.inCooldown
+        ? 'LOCKED (Release to Neutral)'
+        : 'NEUTRAL (Safe Rest)';
 
-    const key = `${handStatus.leftTracked}|${handStatus.rightTracked}|${handStatus.leftPose ?? ''}|${handStatus.rightPose ?? ''}`;
+    const key = `${handStatus.leftTracked}|${handStatus.rightTracked}|${stateTag}`;
     if (key === this.lastHandStatusKey) return;
     this.lastHandStatusKey = key;
 
@@ -931,16 +915,19 @@ export class CookingGameScene extends xb.Script {
 
     const activePose = handStatus.rightPose ?? handStatus.leftPose;
     if (trackedList.length > 0) {
-      const poseText = `  ·  ${poseLabel(activePose)}`;
-      this.vrHandsStatusText.text = `HANDS: ${trackedList.join('  ')}${poseText}`;
-      this.vrHandsStatusText.style.color = '#6ee7b7';
+      this.vrHandsStatusText.text = `HANDS: ${trackedList.join(' ')} · ${stateTag}`;
+      this.vrHandsStatusText.style.color = activePose
+        ? '#fde047'
+        : handStatus.inCooldown
+          ? '#fbbf24'
+          : '#93c5fd';
     } else {
-      this.vrHandsStatusText.text = 'HANDS: Pinch cooktop items in VR';
+      this.vrHandsStatusText.text = 'HANDS: Neutral Rest (Pinch 1 item at a time)';
       this.vrHandsStatusText.style.color = '#fde68a';
     }
 
     document.body.dataset.handsTracked = trackedList.length > 0 ? trackedList.join(',') : 'none';
-    document.body.dataset.handPose = activePose ?? 'none';
+    document.body.dataset.handPose = activePose ?? (trackedList.length > 0 ? 'neutral' : 'none');
   }
 
   private handleSelectIngredient(id: IngredientId): void {

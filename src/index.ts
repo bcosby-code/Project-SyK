@@ -70,14 +70,14 @@ async function start(): Promise<void> {
   // when options.hands.enabled is true -> ['local-floor', 'bounded-floor', 'hand-tracking'].
   options.webxrOptionalFeatures = ['local-floor', 'bounded-floor'];
 
-  options.gestures.minimumConfidence = 0.38;
+  options.gestures.minimumConfidence = 0.65;
   options.gestures.setGestureEnabled('pinch', true);
-  options.gestures.setGestureEnabled('point', true);
-  options.gestures.setGestureEnabled('spread', true);
-  options.gestures.setGestureEnabled('open-palm', true);
-  options.gestures.setGestureEnabled('thumbs-up', true);
-  options.gestures.setGestureEnabled('thumbs-down', true);
-  options.gestures.setGestureEnabled('fist', true);
+  options.gestures.setGestureEnabled('point', false);
+  options.gestures.setGestureEnabled('spread', false);
+  options.gestures.setGestureEnabled('open-palm', false);
+  options.gestures.setGestureEnabled('thumbs-up', false);
+  options.gestures.setGestureEnabled('thumbs-down', false);
+  options.gestures.setGestureEnabled('fist', false);
   options.hands.visualization = false;
   options.hands.visualizeJoints = false;
   options.hands.visualizeMeshes = false;

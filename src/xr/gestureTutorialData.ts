@@ -101,13 +101,13 @@ export const GESTURE_TUTORIAL_STEPS: readonly GestureTutorialStep[] = [
     action: 'One Gesture Controls the Whole Kitchen',
     accentHex: '#ffe066',
     accentColorInt: 0xffe066,
-    shortCue: 'Touch thumb + index tips',
+    shortCue: '1 Pinch at a time · Open = Rest',
     setupRules: [
-      'Bring your THUMB tip and INDEX tip together cleanly',
-      'Aim your hand ray or reach directly to any glowing cooktop target',
-      'Pinch works with either bare hand — no controllers or tricky poses needed',
+      'Firmly touch THUMB + INDEX tips together for a brief moment to Pinch',
+      'Only ONE hand & ONE action fires at a time — open fingers between pinches',
+      'NEUTRAL REST: Keep fingers relaxed apart or lower hands below the cooktop to pause tracking',
     ],
-    avoidTip: 'Try pinching right now in VR — the 3D hand on the right lights green when detected!',
+    avoidTip: 'Need a break? Rest your hands open or down at your sides — Neutral hands glow calm silver and never trigger controls.',
     referencePose: PINCH_POSE,
   },
   {

@@ -244,13 +244,6 @@ export class PinchStationActor extends xb.Script {
     this.onActivate(this.stationId);
   }
 
-  onObjectTouchStart(event: xb.ObjectTouchStartEvent): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.triggerPulse();
-    this.onActivate(this.stationId);
-  }
-
   updateStation(dt: number, elapsed: number): void {
     if (this.pulseProgress < 1) {
       this.pulseProgress = Math.min(1, this.pulseProgress + dt * 3.8);

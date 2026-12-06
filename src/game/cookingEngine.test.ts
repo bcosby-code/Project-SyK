@@ -18,11 +18,14 @@ import {
 import {
   classifyHandPose,
   GestureHoldStabilizer,
+  SingleGestureCoordinator,
+  isHandLoweredToRest,
   type HandJointMap,
 } from '../xr/handGestureClassifier';
 import {
   GESTURE_TUTORIAL_STEPS,
   TutorialProgressTracker,
+  buildPinchReferencePose,
 } from '../xr/gestureTutorialData';
 import {
   bindHandTrackingVRSessionManager,
@@ -30,13 +33,21 @@ import {
   type WebXRSessionManagerLike,
 } from '../xr/xrHandSession';
 
-test('defines exactly 5 base whimsical ingredients, 2 rare ingredients, and complete VR gesture schematic', () => {
+test('defines exactly 5 base whimsical ingredients, 2 rare ingredients, and Pinch-only cooktop schematic', () => {
   assert.equal(BASE_INGREDIENTS.length, 5);
   assert.equal(RARE_INGREDIENTS.length, 2);
   assert.equal(VR_GESTURE_SCHEMATIC.length, 7);
-  const gestureIds = new Set(VR_GESTURE_SCHEMATIC.map((g) => g.id));
-  for (const required of ['pinch', 'spread', 'point', 'open-palm', 'thumbs-up', 'thumbs-down', 'fist']) {
-    assert.ok(gestureIds.has(required as never), `missing VR gesture ${required}`);
+  const schematicIds = new Set(VR_GESTURE_SCHEMATIC.map((g) => g.id));
+  for (const required of [
+    'pinch-ingredient',
+    'ignite',
+    'stir',
+    'enchant',
+    'brew',
+    'clear',
+    'call-waiter',
+  ]) {
+    assert.ok(schematicIds.has(required as never), `missing cooktop control ${required}`);
   }
 });
 
@@ -116,7 +127,7 @@ test('toggling a selected ingredient removes it and supports up to 3 ingredients
   ]);
 });
 
-test('buildOrderDirections shows streamlined gesture-based directions only for current order', () => {
+test('buildOrderDirections shows streamlined Pinch & cooktop rune directions only for current order', () => {
   const engine = new CookingEngine();
   const initial = buildOrderDirections(engine.getSnapshot());
   assert.equal(initial.dishName, 'Astral Mooncap Bisque');
@@ -124,9 +135,9 @@ test('buildOrderDirections shows streamlined gesture-based directions only for c
   assert.ok(initial.stepsText.includes('1. PINCH:'));
   assert.ok(initial.stepsText.includes('○ Mooncap'));
   assert.ok(initial.stepsText.includes('○ Starberry'));
-  assert.ok(initial.stepsText.includes('2. POINT:'));
-  assert.ok(initial.stepsText.includes('3. THUMBS UP:'));
-  assert.ok(initial.stepsText.includes('4. SAY "HANDS":'));
+  assert.ok(initial.stepsText.includes('2. PINCH SWIRL RUNE:'));
+  assert.ok(initial.stepsText.includes('3. PINCH CAULDRON:'));
+  assert.ok(initial.stepsText.includes('4. SAY "HANDS" / BELL:'));
   assert.ok(!initial.stepsText.includes('Truffle'));
 
   engine.selectIngredient('mooncap');
@@ -147,7 +158,7 @@ test('buildOrderDirections shows streamlined gesture-based directions only for c
   assert.equal(nextOrder.dishName, 'Dragonfire Truffle Roast');
   assert.ok(nextOrder.stepsText.includes('○ Ember'));
   assert.ok(nextOrder.stepsText.includes('○ Truffle'));
-  assert.ok(nextOrder.stepsText.includes('2. SPREAD:'));
+  assert.ok(nextOrder.stepsText.includes('2. PINCH IGNIS RUNE:'));
   assert.ok(!nextOrder.stepsText.includes('Mooncap'));
 });
 
@@ -300,8 +311,8 @@ test('computeVocalBandRatio separates spoken "Hands" from low-frequency rumble a
   assert.ok(clapRatio <= 0.4, `expected low vocal ratio for broadband clap, got ${clapRatio}`);
 });
 
-test('classifyHandPose accurately classifies all 7 real & relaxed human VR hand gestures', () => {
-  // 1. PINCH
+test('classifyHandPose recognizes deliberate PINCH and safely ignores Neutral/Rest, lowered, open, and curled hands', () => {
+  // 1. Deliberate raised PINCH
   const pinch = classifyHandPose(
     makeRealisticHand({
       extended: { index: true, middle: true, ring: true, pinky: false },
@@ -309,109 +320,136 @@ test('classifyHandPose accurately classifies all 7 real & relaxed human VR hand 
     }),
   );
   assert.equal(pinch.gesture, 'pinch');
+  assert.equal(pinch.isNeutralRest, false);
 
-  // 2. SPREAD (natural wide fingers -> Ignis Fire)
-  const spread = classifyHandPose(
+  // 2. Lowered Neutral Rest hand (wrist below 0.84m cooktop height) -> IGNORED even if fingers touch!
+  const loweredHand = makeRealisticHand({
+    extended: { index: true, middle: true, ring: true, pinky: false },
+    thumbDir: 'pinch',
+  });
+  for (const key of Object.keys(loweredHand)) {
+    const p = loweredHand[key]!;
+    loweredHand[key] = { x: p.x, y: p.y - 0.55, z: p.z }; // wrist at y = 0.65m (lap/sides)
+  }
+  assert.equal(isHandLoweredToRest(loweredHand), true);
+  const loweredResult = classifyHandPose(loweredHand);
+  assert.equal(loweredResult.gesture, null);
+  assert.equal(loweredResult.isNeutralRest, true);
+  assert.equal(loweredResult.restReason, 'lowered');
+
+  // 3. Relaxed open hand -> Neutral Rest
+  const openHand = classifyHandPose(
     makeRealisticHand({
       extended: { index: true, middle: true, ring: true, pinky: true },
-      spread: 0.015, // realistic ~3cm adjacent tip gap on ~9cm palm
+      spread: 0.015,
       thumbDir: 'neutral',
     }),
   );
-  assert.equal(spread.gesture, 'spread');
+  assert.equal(openHand.gesture, null);
+  assert.equal(openHand.isNeutralRest, true);
+  assert.equal(openHand.restReason, 'open-neutral');
 
-  // 3. FLAT PALM (fingers together -> Rune Glaze)
-  const palm = classifyHandPose(
-    makeRealisticHand({
-      extended: { index: true, middle: true, ring: true, pinky: true },
-      spread: 0.002,
-      thumbDir: 'neutral',
-    }),
-  );
-  assert.equal(palm.gesture, 'open-palm');
-
-  // 4. POINT (index only -> Arcane Swirl, even with relaxed pinky)
-  const point = classifyHandPose(
-    makeRealisticHand({
-      extended: { index: true, middle: false, ring: false, pinky: false },
-      thumbDir: 'neutral',
-    }),
-  );
-  assert.equal(point.gesture, 'point');
-
-  // 5. THUMBS UP (Brew Dish — including slightly tilted thumb)
-  const thumbsUp = classifyHandPose(
-    makeRealisticHand({
-      extended: { index: false, middle: false, ring: false, pinky: false },
-      thumbDir: 'up',
-    }),
-  );
-  assert.equal(thumbsUp.gesture, 'thumbs-up');
-
-  // 6. THUMBS DOWN (Clear Pot)
-  const thumbsDown = classifyHandPose(
-    makeRealisticHand({
-      extended: { index: false, middle: false, ring: false, pinky: false },
-      thumbDir: 'down',
-    }),
-  );
-  assert.equal(thumbsDown.gesture, 'thumbs-down');
-
-  // 7. FIST (Call Waiter backup)
+  // 4. Closed fist -> Neutral Rest (never falsely pinches)
   const fist = classifyHandPose(
     makeRealisticHand({
       extended: { index: false, middle: false, ring: false, pinky: false },
       thumbDir: 'neutral',
     }),
   );
-  assert.equal(fist.gesture, 'fist');
+  assert.equal(fist.gesture, null);
+  assert.equal(fist.isNeutralRest, true);
 });
 
-test('GestureHoldStabilizer survives brief tracking dropouts and prevents accidental misfires', () => {
+test('GestureHoldStabilizer requires deliberate 110ms hold and mandatory Neutral release before re-triggering', () => {
   const stab = new GestureHoldStabilizer();
-  assert.equal(stab.update('spread', 40).triggered, null);
-  // 2-frame optical dropout (32ms) must NOT wipe accumulated hold time!
-  assert.equal(stab.update(null, 32).active, 'spread');
-  assert.equal(stab.update('spread', 40).triggered, null);
-  assert.equal(stab.update('spread', 40).triggered, 'spread');
-  // Immediate subsequent frame does not double-fire
-  assert.equal(stab.update('spread', 100).triggered, null);
-  // Full release (>90ms null) clears active pose cleanly
-  assert.equal(stab.update(null, 120).active, null);
+  // Brief accidental twitch (60ms < 110ms) must NOT trigger
+  assert.equal(stab.update('pinch', 60).triggered, null);
+  // Survives brief 2-frame optical dropout (32ms)
+  assert.equal(stab.update(null, 32).active, 'pinch');
+  // Reaching 110ms deliberate hold triggers once
+  assert.equal(stab.update('pinch', 60).triggered, 'pinch');
+  // Holding continuously does NOT re-trigger
+  assert.equal(stab.update('pinch', 200).triggered, null);
+  // Brief release (80ms < 160ms required Neutral release) does NOT allow instant re-trigger
+  assert.equal(stab.update(null, 80).active, null);
+  assert.equal(stab.update('pinch', 120).triggered, null);
+  // Full Neutral release (>= 160ms) + cooldown expiry cleanly resets for next intentional pinch
+  assert.equal(stab.update(null, 250).active, null);
+  assert.equal(stab.update(null, 350).active, null);
+  assert.equal(stab.isReleasedToNeutral(), true);
+  assert.equal(stab.update('pinch', 60).triggered, null);
+  assert.equal(stab.update('pinch', 60).triggered, 'pinch');
 });
 
-test('every pre-game tutorial 3D reference hand pose matches its exact gesture in classifyHandPose', () => {
-  assert.equal(GESTURE_TUTORIAL_STEPS.length, 7);
-  for (const step of GESTURE_TUTORIAL_STEPS) {
-    const res = classifyHandPose(step.referencePose);
-    assert.equal(
-      res.gesture,
-      step.id,
-      `tutorial 3D reference pose for ${step.title} should classify as ${step.id}, got ${res.gesture}`,
-    );
-  }
+test('SingleGestureCoordinator enforces strict one-hand and one-action-at-a-time locking across both hands and WebXR select', () => {
+  const coord = new SingleGestureCoordinator();
+
+  // Both hands pinch at the exact same moment -> ONLY ONE hand locks & fires!
+  let frame = coord.updateHands('pinch', 'pinch', 60, 1000);
+  assert.equal(frame.triggeredHand, null);
+  assert.equal(frame.lockedHand, 'right');
+  assert.equal(frame.leftActive, null);
+
+  frame = coord.updateHands('pinch', 'pinch', 60, 1060);
+  assert.equal(frame.triggeredHand, 'right');
+  assert.equal(frame.triggeredGesture, 'pinch');
+  assert.equal(frame.leftActive, null);
+  assert.equal(frame.inGlobalCooldown, true);
+
+  // Overlapping native WebXR selectstart 20ms later MUST be blocked by the shared 650ms lock!
+  assert.equal(coord.tryAcquireExternalAction(1080), false);
+
+  // While right hand is still holding pinch, left hand remains completely suppressed
+  frame = coord.updateHands('pinch', 'pinch', 200, 1260);
+  assert.equal(frame.triggeredHand, null);
+  assert.equal(frame.leftActive, null);
+
+  // Once right hand releases cleanly back to Neutral and 650ms global lock elapses, left hand can take over
+  coord.updateHands(null, null, 250, 1510);
+  coord.updateHands(null, null, 250, 1760);
+  coord.updateHands(null, null, 250, 2010);
+  assert.equal(coord.getLockedHand(), null);
+  assert.equal(coord.isInCooldown(), false);
+
+  frame = coord.updateHands('pinch', null, 60, 2070);
+  assert.equal(frame.lockedHand, 'left');
+  frame = coord.updateHands('pinch', null, 60, 2130);
+  assert.equal(frame.triggeredHand, 'left');
+  assert.equal(frame.triggeredGesture, 'pinch');
 });
 
-test('TutorialProgressTracker steps through all 7 schematics, toggles overview, and verifies live hand matches', () => {
+test('pre-game Pinch & Cooktop tutorial has 5 steps and its 3D Pinch reference hand classifies as pinch', () => {
+  assert.equal(GESTURE_TUTORIAL_STEPS.length, 5);
+  const pinchPose = buildPinchReferencePose();
+  const res = classifyHandPose(pinchPose);
+  assert.equal(
+    res.gesture,
+    'pinch',
+    `tutorial 3D Pinch reference pose should classify as pinch, got ${res.gesture}`,
+  );
+});
+
+test('TutorialProgressTracker steps through all 5 cooktop schematics, toggles overview, and verifies live Pinch', () => {
   const tracker = new TutorialProgressTracker();
   assert.equal(tracker.getSnapshot().stepIndex, 0);
-  assert.equal(tracker.getSnapshot().currentStep.id, 'pinch');
+  assert.equal(tracker.getSnapshot().currentStep.id, 'pinch-pose');
   assert.equal(tracker.getSnapshot().viewMode, 'step');
+  assert.equal(tracker.getSnapshot().pinchVerified, false);
 
-  // Wrong pose does not mark pinch completed
-  assert.equal(tracker.recordLivePose('spread').newlyCompleted, false);
-  assert.equal(tracker.getSnapshot().completedIds.length, 0);
+  // Neutral hand does not verify pinch
+  assert.equal(tracker.recordLivePose(null).newlyVerified, false);
+  assert.equal(tracker.getSnapshot().pinchVerified, false);
 
-  // Matching pose marks step verified!
-  assert.equal(tracker.recordLivePose('pinch').newlyCompleted, true);
-  assert.equal(tracker.getSnapshot().liveMatched, true);
-  assert.deepEqual(tracker.getSnapshot().completedIds, ['pinch']);
+  // Live pinch marks pinch verified!
+  assert.equal(tracker.recordLivePose('pinch').newlyVerified, true);
+  assert.equal(tracker.getSnapshot().pinchVerified, true);
+  assert.equal(tracker.getSnapshot().livePinching, true);
 
   // Next / Prev / Toggle Overview
-  assert.equal(tracker.next().currentStep.id, 'point');
+  assert.equal(tracker.next().currentStep.id, 'pinch-ingredients');
   assert.equal(tracker.toggleViewMode().viewMode, 'all');
-  assert.equal(tracker.prev().currentStep.id, 'pinch');
-  assert.equal(tracker.prev().stepIndex, 6);
+  assert.equal(tracker.prev().currentStep.id, 'pinch-pose');
+  assert.equal(tracker.prev().stepIndex, 4);
 });
 
 test('requestHandTrackingVRSession and manager binding request immersive-vr with local-floor, bounded-floor, and hand-tracking', async () => {

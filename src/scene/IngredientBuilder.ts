@@ -495,12 +495,6 @@ export class WhimsicalIngredientActor extends xb.Script {
     this.onPick(this.def.id);
   }
 
-  onObjectTouchStart(event: xb.ObjectTouchStartEvent): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.onPick(this.def.id);
-  }
-
   updateActor(dt: number, elapsed: number): void {
     // Smooth hop feedback when pinched/selected
     if (this.hopProgress < 1) {

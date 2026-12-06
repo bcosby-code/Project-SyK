@@ -3,8 +3,8 @@ import * as xb from 'xrblocks';
 import type { VRGestureId } from '../game/cookingEngine';
 import {
   FINGERTIP_JOINTS,
-  GestureHoldStabilizer,
   HAND_BONE_PAIRS,
+  SingleGestureCoordinator,
   WEBXR_HAND_JOINTS,
   classifyHandPose,
   type HandJointMap,
@@ -17,6 +17,10 @@ export interface HandTrackingStatus {
   rightTracked: boolean;
   leftPose: VRGestureId | null;
   rightPose: VRGestureId | null;
+  leftNeutralRest: boolean;
+  rightNeutralRest: boolean;
+  lockedHand: HandSide | null;
+  inCooldown: boolean;
   source: 'webxr' | 'simulator' | 'none';
 }
 
@@ -27,7 +31,6 @@ export interface RealHandCallbacks {
     aimOrigin: THREE.Vector3,
     aimDirection: THREE.Vector3,
   ) => void;
-  onIndexTouch: (side: HandSide, tipPosition: THREE.Vector3) => void;
 }
 
 const GESTURE_GLOW_COLORS: Record<VRGestureId, number> = {
@@ -35,6 +38,7 @@ const GESTURE_GLOW_COLORS: Record<VRGestureId, number> = {
 };
 
 const DEFAULT_HAND_COLOR = 0xe8c47a;
+const NEUTRAL_REST_HAND_COLOR = 0x94a3b8;
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _posA = new THREE.Vector3();
 const _posB = new THREE.Vector3();
@@ -44,7 +48,6 @@ const _quat = new THREE.Quaternion();
 const _pinchPoint = new THREE.Vector3();
 const _aimOrigin = new THREE.Vector3();
 const _aimDir = new THREE.Vector3();
-const _tipVec = new THREE.Vector3();
 const _worldPos = new THREE.Vector3();
 
 interface HandVisualRig {
@@ -71,9 +74,10 @@ export class RealHandTracker {
 
   private readonly callbacks: RealHandCallbacks;
   private readonly rigs: Record<HandSide, HandVisualRig>;
-  private readonly stabilizers: Record<HandSide, GestureHoldStabilizer> = {
-    left: new GestureHoldStabilizer(),
-    right: new GestureHoldStabilizer(),
+  private readonly coordinator = new SingleGestureCoordinator();
+  private readonly wasPinching: Record<HandSide, boolean> = {
+    left: false,
+    right: false,
   };
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly sharedJointGeo: THREE.SphereGeometry;
@@ -86,6 +90,10 @@ export class RealHandTracker {
     rightTracked: false,
     leftPose: null,
     rightPose: null,
+    leftNeutralRest: true,
+    rightNeutralRest: true,
+    lockedHand: null,
+    inCooldown: false,
     source: 'none',
   };
 
@@ -182,47 +190,70 @@ export class RealHandTracker {
     return { ...this.status };
   }
 
+  /**
+   * Shared single-action lock called by native WebXR `selectstart` handlers on cooktop
+   * items & rune stations so only ONE gesture/action can ever fire at a time (650 ms lock).
+   */
+  tryAcquireSingleAction(nowMs = performance.now()): boolean {
+    return this.coordinator.tryAcquireExternalAction(nowMs);
+  }
+
   update(dt: number): HandTrackingStatus {
     const dtMs = dt * 1000;
+    const nowMs = performance.now();
     const sampled = this.sampleAllHands();
+
+    const leftClass = sampled.left
+      ? classifyHandPose(sampled.left, this.wasPinching.left)
+      : null;
+    const rightClass = sampled.right
+      ? classifyHandPose(sampled.right, this.wasPinching.right)
+      : null;
+
+    this.wasPinching.left = leftClass?.gesture === 'pinch';
+    this.wasPinching.right = rightClass?.gesture === 'pinch';
+
+    const coordinated = this.coordinator.updateHands(
+      leftClass?.gesture ?? null,
+      rightClass?.gesture ?? null,
+      dtMs,
+      nowMs,
+    );
 
     const nextStatus: HandTrackingStatus = {
       leftTracked: Boolean(sampled.left),
       rightTracked: Boolean(sampled.right),
-      leftPose: null,
-      rightPose: null,
+      leftPose: coordinated.leftActive,
+      rightPose: coordinated.rightActive,
+      leftNeutralRest: leftClass ? leftClass.isNeutralRest : true,
+      rightNeutralRest: rightClass ? rightClass.isNeutralRest : true,
+      lockedHand: coordinated.lockedHand,
+      inCooldown: coordinated.inGlobalCooldown,
       source: sampled.source,
     };
 
     for (const side of ['left', 'right'] as const) {
       const joints = sampled[side];
       const rig = this.rigs[side];
-      const stabilizer = this.stabilizers[side];
-
       if (!joints) {
         rig.root.visible = false;
-        stabilizer.reset();
         continue;
       }
 
-      const classified = classifyHandPose(joints);
-      const { triggered, active } = stabilizer.update(classified.gesture, dtMs);
-      if (side === 'left') nextStatus.leftPose = active;
-      else nextStatus.rightPose = active;
+      const active = side === 'left' ? coordinated.leftActive : coordinated.rightActive;
+      const isNeutralRest =
+        (side === 'left' ? nextStatus.leftNeutralRest : nextStatus.rightNeutralRest) ||
+        (coordinated.lockedHand !== null && coordinated.lockedHand !== side);
+      this.updateHandRig(rig, joints, active, isNeutralRest);
+    }
 
-      // Update glowing 3D articulated hand skeleton
-      this.updateHandRig(rig, joints, active);
-
-      // Emit continuous index fingertip position for direct bare-hand ingredient touch
-      const indexTip = joints['index-finger-tip'];
-      if (indexTip) {
-        _tipVec.set(indexTip.x, indexTip.y, indexTip.z);
-        this.callbacks.onIndexTouch(side, _tipVec);
-      }
-
-      // Emit triggered Pinch action (only gesture enabled for rock-solid VR control)
-      if (triggered === 'pinch') {
+    // Fire AT MOST ONE triggered Pinch action across BOTH hands per lock window
+    if (coordinated.triggeredHand && coordinated.triggeredGesture === 'pinch') {
+      const side = coordinated.triggeredHand;
+      const joints = sampled[side];
+      if (joints) {
         const thumbTip = joints['thumb-tip'];
+        const indexTip = joints['index-finger-tip'];
         const wrist = joints['wrist'];
         const indexMcp = joints['index-finger-phalanx-proximal'] ?? joints['index-finger-metacarpal'];
         if (thumbTip && indexTip) {
@@ -409,14 +440,28 @@ export class RealHandTracker {
     rig: HandVisualRig,
     joints: HandJointMap,
     activePose: VRGestureId | null,
+    isNeutralRest: boolean,
   ): void {
     rig.root.visible = true;
 
-    const glowHex = activePose ? GESTURE_GLOW_COLORS[activePose] : DEFAULT_HAND_COLOR;
-    rig.tipMat.emissive.setHex(glowHex);
-    rig.tipMat.emissiveIntensity = activePose ? 1.55 : 0.75;
-    rig.jointMat.emissive.setHex(activePose ? glowHex : 0x6b4a16);
-    rig.jointMat.emissiveIntensity = activePose ? 0.8 : 0.4;
+    if (activePose) {
+      const glowHex = GESTURE_GLOW_COLORS[activePose];
+      rig.tipMat.emissive.setHex(glowHex);
+      rig.tipMat.emissiveIntensity = 1.55;
+      rig.jointMat.emissive.setHex(glowHex);
+      rig.jointMat.emissiveIntensity = 0.85;
+    } else if (isNeutralRest) {
+      // Calm slate-silver aura signals the hand is safely in Neutral Rest (not tracked for actions)
+      rig.tipMat.emissive.setHex(NEUTRAL_REST_HAND_COLOR);
+      rig.tipMat.emissiveIntensity = 0.22;
+      rig.jointMat.emissive.setHex(0x334155);
+      rig.jointMat.emissiveIntensity = 0.14;
+    } else {
+      rig.tipMat.emissive.setHex(DEFAULT_HAND_COLOR);
+      rig.tipMat.emissiveIntensity = 0.65;
+      rig.jointMat.emissive.setHex(0x6b4a16);
+      rig.jointMat.emissiveIntensity = 0.35;
+    }
 
     // Position all tracked joints
     for (const [name, mesh] of rig.jointMeshes.entries()) {

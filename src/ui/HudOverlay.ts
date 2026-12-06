@@ -345,7 +345,7 @@ export class HudOverlay {
         <div class="grimoire-body">
           <section class="grimoire-section">
             <h3>1. VR Pinch &amp; Cooktop Schematic (Controllers Optional)</h3>
-            <p class="grimoire-lead">Control the entire kitchen with simple <strong>Pinch</strong> gestures on glowing stone cooktop runes, ingredients, the cauldron, and the Brass Service Bell — or say strictly <strong>"Hands"</strong> aloud to summon Sir Barnaby instantaneously.</p>
+            <p class="grimoire-lead">Control the entire kitchen with deliberate <strong>Pinch</strong> gestures on glowing stone cooktop runes, ingredients, the cauldron, and the Brass Service Bell — or say strictly <strong>"Hands"</strong> aloud to summon Sir Barnaby. Only <strong>one hand and one action</strong> triggers at a time (release back to open fingers between pinches). To take a break anytime, rest in <strong>Neutral Hand</strong> (fingers relaxed apart or hands lowered below the stone cooktop) so hand tracking safely ignores them.</p>
             <div class="gesture-schematic-grid">
               ${VR_GESTURE_SCHEMATIC.map(
                 (item) => `
